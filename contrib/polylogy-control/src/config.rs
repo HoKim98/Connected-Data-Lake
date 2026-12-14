@@ -495,16 +495,16 @@ async fn machine_id_in(host: &Config) -> Result<String> {
         let path = core::str::from_utf8(path).unwrap_or_default();
         return configured_machine_id(path).await;
     }
-    for path in INSTALLED {
-        if let Some(id) = attr::text_opt(path).await?
-            && valid_machine_id(&id)
-        {
-            return Ok(id);
-        }
-    }
     let environment = match environment {
         Ok(environment) => environment,
-        Err(error) if *error.kind() == ErrorKind::NotFound => Vec::new(),
+        Err(error)
+            if matches!(
+                *error.kind(),
+                ErrorKind::NotFound | ErrorKind::PermissionDenied
+            ) =>
+        {
+            Vec::new()
+        }
         Err(error) => return Err(error),
     };
     let mut paths = Vec::new();
@@ -539,10 +539,17 @@ async fn machine_id_in(host: &Config) -> Result<String> {
             observed = Some(id);
         }
     }
-    match observed {
-        Some(id) => Ok(id),
-        None => bail!(NotFound, "No installed or service machine ID"),
+    if let Some(id) = observed {
+        return Ok(id);
     }
+    for path in INSTALLED {
+        if let Some(id) = attr::text_opt(path).await?
+            && valid_machine_id(&id)
+        {
+            return Ok(id);
+        }
+    }
+    bail!(NotFound, "No installed or service machine ID")
 }
 
 async fn configured_machine_id(path: &str) -> Result<String> {

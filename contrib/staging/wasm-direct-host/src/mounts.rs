@@ -51,6 +51,22 @@ impl Mounts {
         Ok(bytes)
     }
 
+    /// Reads the service's startup environment from the process filesystem.
+    pub async fn process_environment(&self) -> Result<Vec<u8>> {
+        let path = self.procfs()?.join("self/environ");
+        match Self::read_proc_file(&path).await {
+            Err(error)
+                if matches!(
+                    error.kind(),
+                    ErrorKind::NotFound | ErrorKind::PermissionDenied
+                ) =>
+            {
+                Ok(Vec::new())
+            }
+            environment => environment,
+        }
+    }
+
     /// Returns the complete procfs mount that exposes this process.
     pub fn procfs(&self) -> Result<PathBuf> {
         let mut mounts = self.roots("proc");

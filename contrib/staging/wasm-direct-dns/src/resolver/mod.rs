@@ -40,22 +40,31 @@ impl Resolver {
     /// Reads the IPv4 name servers of the machine and its hosts file in one
     /// eDMA read of the whole file; a machine with no name server answers
     /// `NotFound`, and an absent hosts file holds no line.
+    /// On Linux the service can supply absolute paths through
+    /// `WASM_DIRECT_RESOLV_CONF_FILE` and `WASM_DIRECT_HOSTS_FILE`.
     pub async fn open() -> Result<Self> {
+        #[cfg(target_os = "linux")]
+        let environment = Self::environment().await?;
+        #[cfg(target_os = "linux")]
+        let servers = Self::machine(&environment).await?;
+        #[cfg(not(target_os = "linux"))]
         let servers = Self::machine().await?;
         if servers.is_empty() {
             bail!(NotFound, "zero IPv4 name servers");
         }
         #[cfg(target_os = "linux")]
-        let hosts = Self::system_file(HOSTS).await;
+        let hosts =
+            Self::system_file(HOSTS, &environment, b"WASM_DIRECT_HOSTS_FILE=")
+                .await?;
         #[cfg(not(target_os = "linux"))]
-        let hosts = if let Some(path) = Self::hosts_path()? {
-            fs::read(&path).await
-        } else {
-            Ok(Vec::new())
-        };
-        let hosts = match hosts {
-            Err(error) if *error.kind() == ErrorKind::NotFound => Vec::new(),
-            hosts => hosts?,
+        let hosts = match Self::hosts_path()? {
+            Some(path) => match fs::read(&path).await {
+                Err(error) if *error.kind() == ErrorKind::NotFound => {
+                    Vec::new()
+                }
+                hosts => hosts?,
+            },
+            None => Vec::new(),
         };
         Ok(Self { hosts, servers })
     }
@@ -207,23 +216,75 @@ cfg_select! {
                 PathBuf::try_new(HOSTS).map(Some)
             }
 
-            /// Reads a resolver file, including its visible path when Linux
-            /// exposes it only through a read-only bind mount.
-            async fn system_file(path: &str) -> Result<Vec<u8>> {
-                cfg_select! {
-                    target_os = "linux" => {
-                        wasm_direct_host::mounts::Mounts::read_system_file(
-                            &[path],
-                        ).await
+            #[cfg(target_os = "linux")]
+            async fn environment() -> Result<Vec<u8>> {
+                use wasm_direct_host::mounts::Mounts;
+
+                let environment = match Mounts::read().await {
+                    Ok(mounts) => mounts.process_environment().await,
+                    Err(error) => Err(error),
+                };
+                match environment {
+                    Err(error)
+                        if matches!(
+                            error.kind(),
+                            ErrorKind::NotFound | ErrorKind::PermissionDenied
+                        ) =>
+                    {
+                        Ok(Vec::new())
                     }
-                    _ => fs::read(&PathBuf::try_new(path)?).await,
+                    environment => environment,
+                }
+            }
+
+            /// An explicit service path takes precedence over the OS file.
+            #[cfg(target_os = "linux")]
+            async fn system_file(
+                path: &str,
+                environment: &[u8],
+                key: &[u8],
+            ) -> Result<Vec<u8>> {
+                use wasm_direct_core::{fs, path::PathBuf};
+                use wasm_direct_host::mounts::Mounts;
+
+                if let Some(path) = environment
+                    .split(|&byte| byte == 0)
+                    .find_map(|entry| entry.strip_prefix(key))
+                    .filter(|path| !path.is_empty())
+                {
+                    if !path.starts_with(b"/") {
+                        bail!(
+                            InvalidInput,
+                            "the resolver file path must be absolute"
+                        );
+                    }
+                    return fs::read(&PathBuf::try_new(path)?).await;
+                }
+                match Mounts::read_system_file(&[path]).await {
+                    Err(error)
+                        if path == HOSTS
+                            && *error.kind() == ErrorKind::NotFound =>
+                    {
+                        Ok(Vec::new())
+                    }
+                    result => result,
                 }
             }
 
             /// Answers the IPv4 name servers of the `nameserver` lines of
             /// `/etc/resolv.conf` through one eDMA read of the whole file.
-            async fn machine() -> Result<Vec<SocketAddr>> {
-                let text = Self::system_file(RESOLV_CONF).await?;
+            async fn machine(
+                #[cfg(target_os = "linux")] environment: &[u8],
+            ) -> Result<Vec<SocketAddr>> {
+                #[cfg(target_os = "linux")]
+                let text = Self::system_file(
+                    RESOLV_CONF,
+                    environment,
+                    b"WASM_DIRECT_RESOLV_CONF_FILE=",
+                )
+                .await?;
+                #[cfg(not(target_os = "linux"))]
+                let text = fs::read(&PathBuf::try_new(RESOLV_CONF)?).await?;
                 let mut servers = Vec::new();
                 for line in text.split(|byte| *byte == LINE) {
                     let line = str::from_utf8(line).unwrap_or_default();

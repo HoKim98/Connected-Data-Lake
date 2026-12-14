@@ -15,16 +15,11 @@ use self::consts::RADIX;
 /// The host a program runs on: the 128-bit identity that the operating
 /// system keeps for the machine (`/etc/machine-id` on Linux, the hardware
 /// UUID on macOS, `MachineGuid` on Windows) and the host name reported by
-/// the operating system. A Linux installation whose `/etc/machine-id`
-/// stands absent or holds no identity of its own (empty, `uninitialized` of
-/// machine-id(5), or the null or the all-ones identity a container image
-/// carries for every container of it) looks up the identity supplied by the
-/// service in its credentials directory or a read-only mount. Without a
-/// service identity it takes the lowest permanent hardware address of its
-/// network devices in the low 48 bits, the same at
-/// every start, and one whose network carries no device of its own, as a
-/// container of a bridge network, takes the lowest serial number of its NVMe
-/// drives, six bits a character.
+/// the operating system. On Linux, an identity supplied by the service
+/// takes precedence over the installed identity. When neither supplies a
+/// valid identity, the host takes the lowest permanent hardware address of
+/// its network devices in the low 48 bits, or the lowest serial number of
+/// its NVMe drives, six bits a character.
 #[derive(Clone, Debug)]
 pub struct Host {
     id: u128,
@@ -76,12 +71,12 @@ cfg_select! {
         };
 
         impl Host {
-            /// Reads the installed, service-provided or physical identity
+            /// Reads the service-provided, installed or physical identity
             /// and the host name reported by the kernel.
             async fn machine() -> Result<(String, String)> {
                 let mounts = Mounts::read().await;
                 let environment = match mounts.as_ref().ok() {
-                    Some(mounts) => Self::environment(mounts).await,
+                    Some(mounts) => mounts.process_environment().await,
                     None => Ok(Vec::new()),
                 };
                 if let Some(path) = environment.as_ref().ok().and_then(|env| {
@@ -105,34 +100,21 @@ cfg_select! {
                     };
                     return Ok((id, linux::hostname()?));
                 }
+                if let (Ok(table), Ok(env)) = (&mounts, &environment)
+                    && let Some(id) = Self::service_id(table, env).await?
+                {
+                    return Ok((id, linux::hostname()?));
+                }
                 let id = PathBuf::try_new(MACHINE_ID)?;
                 let id = match Self::installed_id(&id).await? {
                     Some(id) => id,
                     None => {
                         let mounts = mounts?;
-                        match Self::service_id(&mounts, &environment?).await? {
-                            Some(id) => id,
-                            None => Self::physical(&mounts).await?,
-                        }
+                        environment?;
+                        Self::physical(&mounts).await?
                     }
                 };
                 Ok((id, linux::hostname()?))
-            }
-
-            async fn environment(mounts: &Mounts) -> Result<Vec<u8>> {
-                let procfs = mounts.procfs()?;
-                match Mounts::read_proc_file(&procfs.join("self/environ")).await
-                {
-                    Err(error)
-                        if matches!(
-                            error.kind(),
-                            ErrorKind::NotFound | ErrorKind::PermissionDenied
-                        ) =>
-                    {
-                        Ok(Vec::new())
-                    }
-                    environment => environment,
-                }
             }
 
             async fn installed_id(path: &PathBuf) -> Result<Option<String>> {
@@ -165,8 +147,12 @@ cfg_select! {
                     )
                     .await?;
                 }
+                let installed = PathBuf::try_new(MACHINE_ID)?;
                 for path in mounts.read_only_file_mounts(MACHINE_ID) {
                     let path = path?;
+                    if path == installed {
+                        continue;
+                    }
                     if let Some(id) = Self::installed_id(&path).await? {
                         if observed.as_ref().is_some_and(|previous| {
                             !previous
