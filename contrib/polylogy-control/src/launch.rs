@@ -55,7 +55,7 @@ pub struct Launch {
     /// The cgroup limits; the path defaults to `cgroup_parent/<name>`.
     #[serde(default)]
     pub group: Group,
-    /// The working directory of the launched process, `/` when absent.
+    /// The working directory of the launched process, inherited when absent.
     #[serde(default)]
     pub cwd: Option<String>,
 }
@@ -140,8 +140,10 @@ pub async fn start(config: &Config, launch: &Launch) -> Result<Started> {
     }
     argv.extend(command(config, launch).await?);
     let args: Vec<&str> = argv.iter().skip(1).map(String::as_str).collect();
-    let cwd = launch.cwd.as_deref().unwrap_or("/");
-    let spawned = process::spawn_in(config, &argv[0], &args, cwd).await?;
+    let spawned = match launch.cwd.as_deref() {
+        Some(cwd) => process::spawn_in(config, &argv[0], &args, cwd).await?,
+        None => process::spawn(config, &argv[0], &args).await?,
+    };
     Ok(Started {
         name: launch.name.clone(),
         group,

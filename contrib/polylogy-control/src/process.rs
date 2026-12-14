@@ -143,13 +143,14 @@ pub async fn resolve(config: &Config, tool: &str) -> Result<String> {
     bail!(NotFound, "tool {tool} in {dirs:?}")
 }
 
-/// Spawns an absolute program in `/` with its output under `<state>/proc`.
+/// Spawns an absolute program in the host process's working directory.
+/// Its output goes under `<state>/proc`.
 pub async fn spawn(
     config: &Config,
     program: &str,
     args: &[&str],
 ) -> Result<Spawned> {
-    spawn_in(config, program, args, "/").await
+    spawn_in(config, program, args, &config.proc_path("cwd")).await
 }
 
 /// Spawns an absolute program in the working directory `cwd` with its
