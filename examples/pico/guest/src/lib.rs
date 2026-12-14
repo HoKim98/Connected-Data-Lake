@@ -289,20 +289,27 @@ async fn os_release(mounts: &str, procfs: Option<&str>) -> Result<String> {
             result => return result,
         }
     }
-    // A read-only bind can carry the host's release even at the installed
-    // path inside the container.
+    // A read-only bind can carry the host's release file or its directory.
     let installed = ["/etc/os-release", "/usr/lib/os-release"];
     for source in installed {
-        for directory in mounts.lines().filter_map(|line| {
+        for path in mounts.lines().filter_map(|line| {
             let (mount, _) = line.split_once(" - ")?;
             let mut fields = mount.split_ascii_whitespace().skip(3);
             let root = fields.next()?;
             let path = fields.next().filter(|path| path.starts_with('/'))?;
             let options = fields.next()?;
-            (root == source && options.split(',').any(|option| option == "ro"))
-                .then_some(path)
+            if !options.split(',').any(|option| option == "ro") {
+                return None;
+            }
+            if root == source {
+                return Some(mount_path(path));
+            }
+            let (directory, file) = source.rsplit_once('/')?;
+            (root == directory).then(|| {
+                let path = mount_path(path);
+                format!("{}/{file}", path.trim_end_matches('/'))
+            })
         }) {
-            let path = mount_path(directory);
             match read_text((&path, 8192)).await {
                 Err(error) if *error.kind() == ErrorKind::NotFound => {}
                 result => return result,
