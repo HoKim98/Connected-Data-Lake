@@ -15,7 +15,8 @@ use crate::certificate::Certificate;
 /// The certificate authorities the machine trusts for TLS servers, the DER
 /// certificates of its store in store order that `Certificate` reads (keys
 /// of the kinds ring accepts, under any signature): the first certificate
-/// authority bundle set by the Linux process or installed by the OS, the
+/// authority bundle or directory configured by the Linux process, the
+/// Linux system bundle when neither is configured, the
 /// system trust anchors on macOS, and the `ROOT` system store on Windows.
 /// `Deref<Target = [Vec<u8>]>` reads them as the `authorities` of a
 /// `Client`.
@@ -165,16 +166,24 @@ cfg_select! {
         use self::consts::BUNDLES;
 
         impl Trust {
-            /// Reads the bundle configured by the process or the first
-            /// certificate authority bundle installed by the OS.
+            /// Reads the process's trust configuration or the OS bundle.
             async fn machine() -> Result<Vec<Vec<u8>>> {
                 #[cfg(target_os = "linux")]
-                if let Some(bundle) = process_bundle().await? {
-                    let text = fs::read(&bundle).await?;
-                    return Ok(Pem::decode(&text)?.to_vec());
-                }
-                #[cfg(target_os = "linux")]
                 {
+                    let environment = trust_environment().await?;
+                    if let Some(bundle) =
+                        trust_path(&environment, b"SSL_CERT_FILE=")
+                    {
+                        let path =
+                            wasm_direct_core::path::PathBuf::try_new(bundle)?;
+                        let text = fs::read(&path).await?;
+                        return Ok(Pem::decode(&text)?.to_vec());
+                    }
+                    if let Some(directories) =
+                        trust_path(&environment, b"SSL_CERT_DIR=")
+                    {
+                        return read_trust_directories(directories).await;
+                    }
                     let text =
                         wasm_direct_host::mounts::Mounts::read_system_file(
                             BUNDLES,
@@ -200,13 +209,12 @@ cfg_select! {
 }
 
 #[cfg(target_os = "linux")]
-async fn process_bundle() -> Result<Option<wasm_direct_core::path::PathBuf>> {
+async fn trust_environment() -> Result<Vec<u8>> {
     use wasm_direct_core::{
         builtins::pipe,
         error::{ErrorKind, bail},
         fd::AsRawFd,
         fs::{File, FileOptions},
-        path::PathBuf,
     };
     use wasm_direct_host::mounts::Mounts;
 
@@ -218,7 +226,7 @@ async fn process_bundle() -> Result<Option<wasm_direct_core::path::PathBuf>> {
                 ErrorKind::NotFound | ErrorKind::PermissionDenied
             ) =>
         {
-            return Ok(None);
+            return Ok(Vec::new());
         }
         Err(error) => return Err(error),
     };
@@ -232,7 +240,7 @@ async fn process_bundle() -> Result<Option<wasm_direct_core::path::PathBuf>> {
                 ErrorKind::NotFound | ErrorKind::PermissionDenied
             ) =>
         {
-            return Ok(None);
+            return Ok(Vec::new());
         }
         Err(error) => return Err(error),
     };
@@ -254,13 +262,68 @@ async fn process_bundle() -> Result<Option<wasm_direct_core::path::PathBuf>> {
     let closed = file.close().await;
     let environment = read?;
     closed?;
-    let bundle = environment
+    Ok(environment)
+}
+
+#[cfg(target_os = "linux")]
+fn trust_path<'a>(environment: &'a [u8], key: &[u8]) -> Option<&'a [u8]> {
+    environment
         .split(|byte| *byte == 0)
-        .find_map(|entry| entry.strip_prefix(b"SSL_CERT_FILE="));
-    bundle
+        .find_map(|entry| entry.strip_prefix(key))
         .filter(|path| !path.is_empty())
-        .map(PathBuf::try_new)
-        .transpose()
+}
+
+#[cfg(target_os = "linux")]
+async fn read_trust_directories(directories: &[u8]) -> Result<Vec<Vec<u8>>> {
+    use core::pin::pin;
+
+    use wasm_direct_core::{
+        builtins::fs_stream::listdir, error::ErrorKind, fs, futures::StreamExt,
+        path::PathBuf,
+    };
+
+    let mut authorities = Vec::new();
+    for directory in directories
+        .split(|byte| *byte == b':')
+        .filter(|path| !path.is_empty())
+    {
+        let directory = PathBuf::try_new(directory)?;
+        let entries = match listdir(&directory).await {
+            Ok(entries) => entries,
+            Err(error) if *error.kind() == ErrorKind::NotFound => continue,
+            Err(error) => return Err(error),
+        };
+        let mut entries = pin!(entries);
+        while let Some(entry) = entries.next().await {
+            let entry = entry?;
+            let Ok(name) = entry.name() else { continue };
+            let Ok(name) = name.to_str() else {
+                continue;
+            };
+            // OpenSSL stores trusted certificates as hash.number entries.
+            // Revocation lists use hash.rnumber and are a separate format.
+            let Some((hash, index)) = name.split_once('.') else {
+                continue;
+            };
+            if hash.len() != 8
+                || !hash.bytes().all(|byte| byte.is_ascii_hexdigit())
+                || index.is_empty()
+                || !index.bytes().all(|byte| byte.is_ascii_digit())
+            {
+                continue;
+            }
+            let text = match fs::read(&directory.join(name)).await {
+                Ok(text) => text,
+                Err(error) if *error.kind() == ErrorKind::NotFound => continue,
+                Err(error) => return Err(error),
+            };
+            authorities.extend(crate::pem::Pem::decode(&text)?.iter().cloned());
+        }
+    }
+    if authorities.is_empty() {
+        return Err(ErrorKind::NotFound.into());
+    }
+    Ok(authorities)
 }
 
 #[cfg(test)]
