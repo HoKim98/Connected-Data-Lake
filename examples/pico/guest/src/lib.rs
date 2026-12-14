@@ -4,7 +4,8 @@
 //! The address to listen on arrives on standard input. The page and the
 //! build facts come from the wasm-direct-fs store, which takes in the two
 //! served files from `assets/` at start. The service may set
-//! `PICO_ASSET_ROOT` and `PICO_STORE_ROOT` to absolute directories.
+//! `PICO_ASSET_ROOT` and `PICO_STORE_ROOT` to absolute directories. The
+//! store uses the service's `STATE_DIRECTORY` when no explicit root is set.
 //! Kernel and LED attributes are accessed in place.
 
 #![feature(type_alias_impl_trait)]
@@ -242,6 +243,24 @@ fn configured_path<'a>(
         }
         value => Ok(value),
     }
+}
+
+fn store_root(environment: &[u8]) -> Result<&str> {
+    if let Some(path) = configured_path(environment, b"PICO_STORE_ROOT=")? {
+        return Ok(path);
+    }
+    let Some(directories) =
+        environment_value(environment, b"STATE_DIRECTORY=")?
+    else {
+        return Ok(".");
+    };
+    let path = directories
+        .split_once(':')
+        .map_or(directories, |(first, _)| first);
+    if !path.starts_with('/') {
+        return Err(ErrorKind::InvalidInput.into());
+    }
+    Ok(path)
 }
 
 async fn os_release(mounts: &str, procfs: Option<&str>) -> Result<String> {
@@ -743,8 +762,7 @@ pub async fn serve() -> Result<()> {
     let environment = process_environment(procfs.as_deref()).await?;
     let source =
         configured_path(&environment, b"PICO_ASSET_ROOT=")?.unwrap_or(".");
-    let root =
-        configured_path(&environment, b"PICO_STORE_ROOT=")?.unwrap_or(".");
+    let root = store_root(&environment)?;
     let store = Filesystem::new(root);
     let writer = Writer::new(root);
     let source = PathBuf::try_from(source)?;
