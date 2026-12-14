@@ -142,13 +142,8 @@ pub(super) const LIFE: u64 = 86_400;
 /// the local HTTP owner.
 pub(super) const LINKS: &str = "^/v1/account/links$";
 
-/// The direct invitation link of an account without its token: the local
-/// controller of the machine that opens it, `http://127.0.0.1:17832`.
-pub(super) const LINK: &str = "http://127.0.0.1:17832/v1/account/invite/";
-
-/// The origin of a consent page, the `Origin` whose `POST` of the Yes
-/// registers the controller for a browser without `Sec-Fetch-Site`.
-pub(super) const LOCAL: &str = "http://127.0.0.1:17832";
+/// The path of a direct invitation link, before its token.
+pub(super) const LINK: &str = "/v1/account/invite/";
 
 /// The route of the mint of the direct invitation links on the local HTTP
 /// owner, the one route the relay carries a check of a link to: a nonce and

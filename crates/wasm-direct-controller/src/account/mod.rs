@@ -40,7 +40,7 @@ use self::consts::{
     AGENT, ANSWER, AUTHORIZATION, BEARER, BODY, BROWSER, CONSENT, CONTENT_TYPE,
     DEST, DISCOVERY, DOCUMENT, EMAIL, ENTITIES, ENV, FRAMES, GATE, GET, GO,
     HOST, HTML, HTTPS, ID, INVITE, INVITED, JOIN, JOINED, JOINED_PAGE, JSON,
-    KEY, KIND, LIFE, LINK, LINKS, LOCAL, MINT, MINT_BYTES, MINTED, MOZILLA,
+    KEY, KIND, LIFE, LINK, LINKS, MINT, MINT_BYTES, MINTED, MOZILLA,
     NAME, ORIGIN, PAGE, POLICY, PORT, POST, PROVIDERS, QUEUE, REALM, RELAY,
     REMOTE, ROUTE, SAME_ORIGIN, SCHEME, SHELL, SITE, SUBJECT, TEXT, USERNAME,
     VERIFY_TIMEOUT,
@@ -228,11 +228,12 @@ impl Account {
     /// end of its pipe.
     pub fn register(&self, http: &mut Http) {
         let queue = self.queue.tx.detach();
+        let address = http.address();
         http.register(ROUTE, move || {
             Some(move |handle| Self::sign(handle, queue))
         });
         http.register(INVITE, move || {
-            Some(move |handle| Self::link(handle, queue))
+            Some(move |handle| Self::link(handle, queue, address))
         });
         http.register(LINKS, move || {
             Some(move |handle| Self::linked(handle, queue))
@@ -241,7 +242,7 @@ impl Account {
             Some(move |handle| Self::minted(handle, queue))
         });
         http.register(INVITED, move || {
-            Some(move |handle| Self::invite(handle, queue))
+            Some(move |handle| Self::invite(handle, queue, address))
         });
         http.register(PROVIDERS, move || {
             Some(move |handle| {
@@ -507,6 +508,7 @@ impl Account {
     async fn link(
         handle: HttpHandle,
         queue: TypedTx<Option<Request>, RawFd>,
+        address: SocketAddr,
     ) -> Result<HttpResponse> {
         let body = async {
             let Settings {
@@ -523,7 +525,7 @@ impl Account {
                     };
                     let token = invitation.to_json_bytes().await?;
                     let token = URL_SAFE_NO_PAD.encode(token);
-                    let url = format!("{LINK}{token}");
+                    let url = format!("http://{address}{LINK}{token}");
                     let page = format!("{JOIN}{token}");
                     let name = account.username.as_deref();
                     let payload = Holder {
@@ -702,6 +704,7 @@ impl Account {
     async fn invite(
         handle: HttpHandle,
         queue: TypedTx<Option<Request>, RawFd>,
+        address: SocketAddr,
     ) -> Result<HttpResponse> {
         let agent = handle.get_header_first(AGENT).unwrap_or_default();
         let browser = handle.get_header_first(BROWSER).is_some()
@@ -712,7 +715,9 @@ impl Account {
                 site == SAME_ORIGIN
                     && handle.get_header_first(DEST) == Some(DOCUMENT)
             }
-            None => handle.get_header_first(ORIGIN) == Some(LOCAL),
+            None => handle
+                .get_header_first(ORIGIN)
+                .is_some_and(|origin| origin == format!("http://{address}")),
         };
         let consent = browser && !(post && site);
         let token = handle.path().rsplit('/').next().unwrap_or_default();
@@ -997,7 +1002,7 @@ mod cases {
         Account, Change,
         consts::{
             AGENT, BROWSER, CONTENT_TYPE, DEST, FRAMES, ID, INVITE, INVITED,
-            LINKS, LOCAL, ORIGIN, POLICY, PROVIDERS, ROUTE, SITE,
+            LINKS, ORIGIN, POLICY, PROVIDERS, ROUTE, SITE,
         },
     };
 
@@ -1341,7 +1346,7 @@ mod cases {
             });
             let route = HttpRoutePattern::from_static(INVITE);
             minted.register(INVITE, route, move || {
-                Some(move |handle| Account::link(handle, queue))
+                Some(move |handle| Account::link(handle, queue, minter))
             });
             let route = HttpRoutePattern::from_static(MINT);
             minted.register(MINT, route, move || {
@@ -1361,7 +1366,7 @@ mod cases {
             });
             let route = HttpRoutePattern::from_static(INVITED);
             joined.register(INVITED, route, move || {
-                Some(move |handle| Account::invite(handle, queue))
+                Some(move |handle| Account::invite(handle, queue, joiner))
             });
             // The five asks of the case and the ten checks of the second.
             let minted = async move {
@@ -1396,7 +1401,9 @@ mod cases {
                 assert!(url.contains(go), "{url}");
                 let url = url.split(r#""url":""#).nth(1).unwrap_or_default();
                 let url = url.split('"').next().unwrap_or_default();
-                let invited = String::from(url.trim_start_matches(LOCAL));
+                let minter_origin = format!("http://{minter}");
+                let invited =
+                    String::from(url.strip_prefix(&minter_origin).unwrap());
                 let token = invited.rsplit('/').next().unwrap_or_default();
                 let token = URL_SAFE_NO_PAD.decode(token).unwrap_or_default();
                 let token = String::from_utf8(token).unwrap_or_default();
@@ -1417,7 +1424,9 @@ mod cases {
                     "Mozilla/5.0 (Macintosh) Version/15.6 Safari/605.1.15";
                 let old = [(AGENT, safari)];
                 let old_away = [(AGENT, safari), (ORIGIN, "https://example.com")];
-                let old_yes = [(AGENT, safari), (ORIGIN, LOCAL)];
+                let joiner_origin = format!("http://{joiner}");
+                let old_yes =
+                    [(AGENT, safari), (ORIGIN, joiner_origin.as_str())];
                 let shell = concat!(
                     "Mozilla/5.0 (Windows NT; Windows NT 10.0; en-US) ",
                     "WindowsPowerShell/5.1.26100.1",
