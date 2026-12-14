@@ -229,7 +229,7 @@ impl Update {
     /// can also supply their OS release file through
     /// `--update-os-release-file` or `WASM_DIRECT_CONTROLLER_OS_RELEASE_FILE`.
     /// Otherwise an `os-release` credential in `CREDENTIALS_DIRECTORY`
-    /// takes precedence over the operating system's release file.
+    /// takes precedence over the host's mounted or installed release file.
     pub fn switch(command: Command) -> Command {
         let switch = Arg::new(ID).long(ID).env(ENV).action(ArgAction::SetTrue);
         let disabled = Arg::new(DISABLE_ID)
@@ -373,7 +373,7 @@ impl Update {
                 result => return result,
             }
         }
-        Mounts::read_system_file(&OS_RELEASE).await
+        Mounts::read_host_system_file(&OS_RELEASE).await
     }
 
     // 교시: "자동 업데이트 기능 구현 후에는 자동 업데이트 기능으로 컨트롤러를

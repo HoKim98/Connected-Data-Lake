@@ -122,6 +122,33 @@ impl Mounts {
         Err(ErrorKind::NotFound.into())
     }
 
+    /// Reads a host system file exposed by a read-only bind mount, then
+    /// falls back to the normal installed locations.
+    pub async fn read_host_system_file(sources: &[&str]) -> Result<Vec<u8>> {
+        if let Ok(table) = Self::read().await {
+            for &source in sources {
+                for path in table.read_only_file_mounts(source) {
+                    let path = path?;
+                    if sources.contains(&&**path) {
+                        continue;
+                    }
+                    match wasm_direct_core::fs::read(&path).await {
+                        Err(error) if *error.kind() == ErrorKind::NotFound => {}
+                        result => return result,
+                    }
+                }
+            }
+        }
+        for &source in sources {
+            match wasm_direct_core::fs::read(&PathBuf::try_from(source)?).await
+            {
+                Err(error) if *error.kind() == ErrorKind::NotFound => {}
+                result => return result,
+            }
+        }
+        Err(ErrorKind::NotFound.into())
+    }
+
     /// Returns the visible paths of read-only mounts of a particular file.
     pub(crate) fn read_only_file_mounts<'a>(
         &'a self,
