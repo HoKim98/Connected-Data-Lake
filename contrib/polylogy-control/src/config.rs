@@ -25,6 +25,8 @@ pub struct Config {
     pub devfs: String,
     /// The procfs mount. An omitted value uses the kernel mount table.
     pub procfs: String,
+    /// The host OS release file supplied by the service or account.
+    pub os_release_file: Option<String>,
     /// The cgroup v2 mount. An omitted value uses the kernel mount table.
     pub cgroup: String,
     /// The cgroup every polylogy launch nests under.
@@ -52,6 +54,7 @@ impl Default for Config {
             sysfs: String::new(),
             devfs: String::new(),
             procfs: String::new(),
+            os_release_file: None,
             cgroup: String::new(),
             cgroup_parent: String::from("polylogy"),
             tool_dirs: None,
@@ -185,9 +188,15 @@ impl Config {
         format!("{}/{name}", self.state)
     }
 
-    /// Reads the service's OS release credential or the operating system's
-    /// release file, including read-only bind mounts of the installed file.
+    /// Reads the configured OS release file, the service credential, or the
+    /// operating system's release file and its read-only bind mounts.
     pub async fn os_release(&self) -> Result<Option<String>> {
+        if let Some(path) = self.os_release_file.as_deref() {
+            if !path.starts_with('/') {
+                bail!(InvalidInput, "The OS release file path must be absolute");
+            }
+            return attr::text(path).await.map(Some);
+        }
         if let Ok(environment) = attr::read(&self.proc_path("environ")).await
             && let Some(path) = credential_path(&environment, "os-release")
             && let Some(release) = attr::text_opt(&path).await?
