@@ -173,15 +173,17 @@ fn filesystem_mount(mountinfo: &str, kind: &str) -> Option<String> {
         if fields.next()? != "/" {
             return None;
         }
-        let directory = fields.next()?.strip_prefix('/')?;
-        // Decode the escaped backslash last so literal escape text survives.
-        let directory = directory
-            .replace("\\040", " ")
-            .replace("\\011", "\t")
-            .replace("\\012", "\n")
-            .replace("\\134", "\\");
-        Some(format!("/{}", directory.trim_end_matches('/')))
+        let directory = fields.next()?;
+        directory.starts_with('/').then(|| mount_path(directory))
     })
+}
+
+fn mount_path(path: &str) -> String {
+    // Decode the escaped backslash last so literal escape text survives.
+    path.replace("\\040", " ")
+        .replace("\\011", "\t")
+        .replace("\\012", "\n")
+        .replace("\\134", "\\")
 }
 
 fn filesystem_root(mountinfo: &str, kind: &str) -> Result<String> {
@@ -194,13 +196,30 @@ async fn read_proc(root: &str, (file, limit): (&str, u64)) -> Result<String> {
     read_text((&path, limit)).await
 }
 
-async fn os_release() -> Result<String> {
-    match read_text(("/etc/os-release", 8192)).await {
-        Err(error) if *error.kind() == ErrorKind::NotFound => {
-            read_text(("/usr/lib/os-release", 8192)).await
+async fn os_release(mounts: &str) -> Result<String> {
+    // os-release(5) puts the administrator's file ahead of the vendor's.
+    for source in ["/etc/os-release", "/usr/lib/os-release"] {
+        match read_text((source, 8192)).await {
+            Err(error) if *error.kind() == ErrorKind::NotFound => {}
+            result => return result,
         }
-        result => result,
+        for directory in mounts.lines().filter_map(|line| {
+            let (mount, _) = line.split_once(" - ")?;
+            let mut fields = mount.split_ascii_whitespace().skip(3);
+            let root = fields.next()?;
+            let path = fields.next().filter(|path| path.starts_with('/'))?;
+            let options = fields.next()?;
+            (root == source && options.split(',').any(|option| option == "ro"))
+                .then_some(path)
+        }) {
+            let path = mount_path(directory);
+            match read_text((&path, 8192)).await {
+                Err(error) if *error.kind() == ErrorKind::NotFound => {}
+                result => return result,
+            }
+        }
     }
+    Err(ErrorKind::NotFound.into())
 }
 
 /// Reads the route table each time so a change of interface is visible.
@@ -377,7 +396,7 @@ async fn linux() -> String {
         join_all(PROC_FIELDS.map(|(_, file)| async move {
             read_proc(procfs?, file).await.ok()
         })),
-        join(os_release(), network),
+        join(os_release(&mounts), network),
     )
     .await;
     let mut body = String::from("{");

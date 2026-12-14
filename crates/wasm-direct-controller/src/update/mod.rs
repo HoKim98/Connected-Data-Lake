@@ -75,8 +75,8 @@ use self::consts::EXECUTABLE_MODE;
 use self::consts::NAME;
 #[cfg(target_os = "macos")]
 use self::consts::{
-    APP_EXECUTABLE, APP_INSTALL_TIMEOUT, APP_INSTALLER, APP_PACKAGE,
-    CONTROLLERS, KILLED, NOTIFIED, PKILL, UNMATCHED,
+    APP_INSTALL_TIMEOUT, APP_INSTALLER, APP_PACKAGE, CONTROLLERS, KILLED,
+    NOTIFIED, PKILL, UNMATCHED,
 };
 use self::consts::{
     ARCH, CLOSED, CONTROLLER, DIGEST_PART, DIRECTORY_ENV,
@@ -802,7 +802,7 @@ impl Update {
     }
 
     /// Whether the path `path` stands inside the directory `directory`.
-    #[cfg(any(target_os = "linux", test))]
+    #[cfg(any(target_os = "linux", target_os = "macos", test))]
     fn within(path: &[u8], directory: &[u8]) -> bool {
         let directory = directory.strip_suffix(b"/").unwrap_or(directory);
         path.strip_prefix(directory)
@@ -1373,12 +1373,16 @@ impl Update {
         let rows = Self::manifest(&resolver, &trust).await?;
         cfg_select! {
             target_os = "macos" => {
-                use crate::os::macos::{LocalDirectory, local_directory};
+                use crate::os::macos::{
+                    LocalDirectory, has_bundle_identity, local_directory,
+                };
 
-                let installed = local_directory(LocalDirectory::Applications)?
-                    .join(APP_EXECUTABLE);
-                let bundled =
-                    Self::executable()?.as_bytes() == installed.as_bytes();
+                let applications =
+                    local_directory(LocalDirectory::Applications)?;
+                let bundled = Self::within(
+                    Self::executable()?.as_bytes(),
+                    applications.as_bytes(),
+                ) && has_bundle_identity();
                 if let Some(package) = Self::row(&rows, "", APP_PACKAGE) {
                     if bundled && package.controller_sha256 == own {
                         return Ok(None);

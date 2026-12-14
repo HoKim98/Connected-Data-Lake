@@ -209,10 +209,6 @@ pub(super) const MAIN: &str = "MAINPID=";
 /// The path of the manifest of the releases on `HOST`.
 pub(super) const MANIFEST: &str = "/downloads/manifest.json";
 
-/// The package's executable relative to the macOS applications directory.
-#[cfg(target_os = "macos")]
-pub(super) const APP_EXECUTABLE: &str =
-    "Data Pond.app/Contents/MacOS/wasm-direct-controller";
 #[cfg(target_os = "macos")]
 pub(super) const APP_PACKAGE: &str = "wasm-direct-controller-bundle";
 #[cfg(target_os = "macos")]

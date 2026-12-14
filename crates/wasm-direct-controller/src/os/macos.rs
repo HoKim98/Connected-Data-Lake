@@ -74,6 +74,26 @@ pub(crate) fn local_directory(
     PathBuf::try_from(path.to_str()?)
 }
 
+/// Asks Core Foundation whether the running executable belongs to a bundle
+/// with a declared identifier. Filesystem builtins cannot query that identity.
+#[cfg(feature = "update")]
+pub(crate) fn has_bundle_identity() -> bool {
+    use core::ffi::c_void;
+
+    #[link(name = "CoreFoundation", kind = "framework")]
+    unsafe extern "C" {
+        fn CFBundleGetMainBundle() -> *const c_void;
+        fn CFBundleGetIdentifier(bundle: *const c_void) -> *const c_void;
+    }
+
+    // SAFETY: Both calls return borrowed objects. The second takes the
+    // non-null bundle returned by the first, and neither pointer escapes.
+    unsafe {
+        let bundle = CFBundleGetMainBundle();
+        !bundle.is_null() && !CFBundleGetIdentifier(bundle).is_null()
+    }
+}
+
 #[cfg(any(feature = "desktop", feature = "tray", feature = "mount"))]
 use core::ffi::c_void;
 #[cfg(feature = "tray")]
