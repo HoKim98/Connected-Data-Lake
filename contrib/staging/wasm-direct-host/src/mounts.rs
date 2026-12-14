@@ -146,7 +146,25 @@ impl Mounts {
     }
 
     /// Returns the visible paths of read-only mounts of a particular file.
+    /// A mount of the file itself takes precedence over a mount of its
+    /// parent directory.
     pub(crate) fn read_only_file_mounts<'a>(
+        &'a self,
+        source: &'a str,
+    ) -> impl Iterator<Item = Result<PathBuf>> + 'a {
+        let files = self.read_only_mounts(source);
+        let directories = source
+            .rsplit_once('/')
+            .filter(|(parent, _)| !parent.is_empty())
+            .into_iter()
+            .flat_map(move |(parent, name)| {
+                self.read_only_mounts(parent)
+                    .map(move |path| path.map(|path| path.join(name)))
+            });
+        files.chain(directories)
+    }
+
+    fn read_only_mounts<'a>(
         &'a self,
         source: &'a str,
     ) -> impl Iterator<Item = Result<PathBuf>> + 'a {
@@ -158,7 +176,7 @@ impl Mounts {
             let path = fields.next().filter(|path| path.starts_with('/'))?;
             let options = fields.next()?;
             (root == source && options.split(',').any(|option| option == "ro"))
-                .then(|| Self::path(Some(path), "file"))
+                .then(|| Self::path(Some(path), "system file"))
         })
     }
 
@@ -241,6 +259,8 @@ mod tests {
     #[test]
     fn read_only_file_mounts_use_the_visible_path() {
         let table = b"1 0 0:3 /etc/machine-id /host/id rw - ext4 /dev/root rw\n\
+                      4 0 0:3 /etc /host\\040etc ro - ext4 /dev/root rw\n\
+                      5 0 0:3 /etc /host/rw rw - ext4 /dev/root rw\n\
                       2 0 0:3 /etc/machine-id /host\\040files/id ro - ext4 /dev/root rw\n\
                       3 0 0:3 /other/machine-id /host/other ro - ext4 /dev/root rw";
         let mounts = Mounts(table.as_slice().into());
@@ -248,6 +268,10 @@ mod tests {
         assert_eq!(
             paths.next().unwrap().unwrap().to_string(),
             "/host files/id"
+        );
+        assert_eq!(
+            paths.next().unwrap().unwrap().to_string(),
+            "/host etc/machine-id"
         );
         assert!(paths.next().is_none());
     }
