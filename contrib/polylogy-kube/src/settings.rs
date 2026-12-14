@@ -214,12 +214,15 @@ impl Settings {
             .or_else(|| Self::directory(environment, "STATE_DIRECTORY"))
     }
 
-    /// Resolves missing Kubernetes settings from the startup environment.
-    pub async fn resolve_host_defaults(&mut self) {
-        if self.state.is_empty()
+    pub(crate) fn needs_host_defaults(&self) -> bool {
+        self.state.is_empty()
             || self.kube.version.is_empty()
             || self.kube.local_root.is_empty()
-        {
+    }
+
+    /// Resolves missing Kubernetes settings from the startup environment.
+    pub async fn resolve_host_defaults(&mut self) {
+        if self.needs_host_defaults() {
             self.apply_kube_environment(&Self::environment().await);
         }
     }

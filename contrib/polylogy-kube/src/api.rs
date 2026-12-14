@@ -228,6 +228,14 @@ pub async fn handle(settings: &Settings, request: &Request) -> Reply {
         Ok(now) => now,
         Err(error) => return Reply::json(500, &ApiError::from(error).status()),
     };
+    let mut resolved;
+    let settings = if settings.needs_host_defaults() {
+        resolved = settings.clone();
+        resolved.resolve_host_defaults().await;
+        &resolved
+    } else {
+        settings
+    };
     let ctx = Ctx { settings, now };
     match route(ctx, request).await {
         Ok(reply) => reply,
