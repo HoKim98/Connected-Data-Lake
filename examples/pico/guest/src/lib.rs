@@ -248,12 +248,9 @@ async fn os_release(mounts: &str, procfs: Option<&str>) -> Result<String> {
             Err(error) => return Err(error),
         }
     }
-    // os-release(5) puts the administrator's file ahead of the vendor's.
-    for source in ["/etc/os-release", "/usr/lib/os-release"] {
-        match read_text((source, 8192)).await {
-            Err(error) if *error.kind() == ErrorKind::NotFound => {}
-            result => return result,
-        }
+    // A read-only bind can carry the host's release inside a container.
+    let installed = ["/etc/os-release", "/usr/lib/os-release"];
+    for source in installed {
         for directory in mounts.lines().filter_map(|line| {
             let (mount, _) = line.split_once(" - ")?;
             let mut fields = mount.split_ascii_whitespace().skip(3);
@@ -264,10 +261,20 @@ async fn os_release(mounts: &str, procfs: Option<&str>) -> Result<String> {
                 .then_some(path)
         }) {
             let path = mount_path(directory);
+            if path == source {
+                continue;
+            }
             match read_text((&path, 8192)).await {
                 Err(error) if *error.kind() == ErrorKind::NotFound => {}
                 result => return result,
             }
+        }
+    }
+    // os-release(5) puts the administrator's file ahead of the vendor's.
+    for path in installed {
+        match read_text((path, 8192)).await {
+            Err(error) if *error.kind() == ErrorKind::NotFound => {}
+            result => return result,
         }
     }
     Err(ErrorKind::NotFound.into())

@@ -25,6 +25,9 @@ pub struct Config {
     pub devfs: String,
     /// The procfs mount. An omitted value uses the kernel mount table.
     pub procfs: String,
+    /// The host machine ID file supplied by the account configuration.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub machine_id_file: Option<String>,
     /// The host OS release file supplied by the account configuration.
     pub os_release_file: Option<String>,
     /// The cgroup v2 mount. An omitted value uses the kernel mount table.
@@ -54,6 +57,7 @@ impl Default for Config {
             sysfs: String::new(),
             devfs: String::new(),
             procfs: String::new(),
+            machine_id_file: None,
             os_release_file: None,
             cgroup: String::new(),
             cgroup_parent: String::from("polylogy"),
@@ -215,19 +219,13 @@ impl Config {
         {
             return Ok(Some(release));
         }
-        // os-release(5) gives the administrator's file precedence.
-        let mut table = None;
-        for source in ["/etc/os-release", "/usr/lib/os-release"] {
-            if let Some(release) = attr::text_opt(source).await? {
-                return Ok(Some(release));
-            }
-            if table.is_none() {
-                table =
-                    Some(attr::text(&self.proc_path("mountinfo")).await.ok());
-            }
+        // A separate read-only bind can expose the host release to a
+        // container whose installed release describes its own image.
+        let installed = ["/etc/os-release", "/usr/lib/os-release"];
+        let table = attr::text(&self.proc_path("mountinfo")).await.ok();
+        for source in installed {
             for path in table
-                .as_ref()
-                .and_then(Option::as_deref)
+                .as_deref()
                 .into_iter()
                 .flat_map(str::lines)
                 .filter_map(Mount::parse)
@@ -239,6 +237,12 @@ impl Config {
                 {
                     return Ok(Some(release));
                 }
+            }
+        }
+        // os-release(5) gives the administrator's file precedence.
+        for path in installed {
+            if let Some(release) = attr::text_opt(path).await? {
+                return Ok(Some(release));
             }
         }
         Ok(None)
@@ -458,8 +462,12 @@ fn credential_path(environment: &[u8], name: &str) -> Option<String> {
 }
 
 impl Config {
-    /// Reads the machine ID using this configuration's process filesystem.
+    /// Reads the account's machine ID file or discovers the installed ID
+    /// using this configuration's process filesystem.
     pub async fn machine_id(&self) -> Result<String> {
+        if let Some(path) = self.machine_id_file.as_deref() {
+            return configured_machine_id(path).await;
+        }
         let mut host = self.clone();
         if host.procfs.is_empty() {
             let table = attr::text(&host.proc_path("mountinfo")).await.ok();
@@ -484,17 +492,8 @@ async fn machine_id_in(host: &Config) -> Result<String> {
             entry.strip_prefix(b"WASM_DIRECT_MACHINE_ID_FILE=")
         })
     }) {
-        let path = core::str::from_utf8(path)
-            .ok()
-            .filter(|path| path.starts_with('/'));
-        let Some(path) = path else {
-            bail!(InvalidInput, "The machine ID file path must be absolute");
-        };
-        let id = attr::text(path).await?;
-        if !valid_machine_id(&id) {
-            bail!(InvalidData, "The configured machine ID is invalid");
-        }
-        return Ok(id);
+        let path = core::str::from_utf8(path).unwrap_or_default();
+        return configured_machine_id(path).await;
     }
     for path in INSTALLED {
         if let Some(id) = attr::text_opt(path).await?
@@ -544,6 +543,17 @@ async fn machine_id_in(host: &Config) -> Result<String> {
         Some(id) => Ok(id),
         None => bail!(NotFound, "No installed or service machine ID"),
     }
+}
+
+async fn configured_machine_id(path: &str) -> Result<String> {
+    if !path.starts_with('/') {
+        bail!(InvalidInput, "The machine ID file path must be absolute");
+    }
+    let id = attr::text(path).await?;
+    if !valid_machine_id(&id) {
+        bail!(InvalidData, "The configured machine ID is invalid");
+    }
+    Ok(id)
 }
 
 fn valid_machine_id(id: &str) -> bool {
