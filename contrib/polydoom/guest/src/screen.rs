@@ -8,7 +8,7 @@
 //! signed steps. It also records the session notes and a statistics event
 //! every [`REPORT_MS`].
 
-use alloc::{string::String, vec::Vec};
+use alloc::{format, string::String, vec::Vec};
 
 use wasm_direct_core::{
     primitive::{Primitive, ShortPrimitive, SignedPrimitive, SplitPrimitive},
@@ -173,9 +173,38 @@ fn recording() -> bool {
     enabled!(::wasm_direct_core::tracing::Level::INFO)
 }
 
+/// Finds the process-stat file under a complete procfs mount.
+async fn cpu_stat_path() -> String {
+    const PROC_BOOTSTRAP: &str = "/proc";
+    let table = read_all(&format!("{PROC_BOOTSTRAP}/self/mountinfo"))
+        .await
+        .unwrap_or_default();
+    let mounts = table.split(|byte| *byte == b'\n').filter_map(|line| {
+        let line = core::str::from_utf8(line).ok()?;
+        let (mount, filesystem) = line.split_once(" - ")?;
+        if filesystem.split_ascii_whitespace().next()? != "proc" {
+            return None;
+        }
+        let mut fields = mount.split_ascii_whitespace().skip(3);
+        if fields.next()? != "/" {
+            return None;
+        }
+        fields.next().filter(|directory| directory.starts_with('/'))
+    });
+    let directory = mounts
+        .min_by_key(|path| *path != PROC_BOOTSTRAP)
+        .unwrap_or(PROC_BOOTSTRAP);
+    let directory = directory
+        .replace("\\040", " ")
+        .replace("\\011", "\t")
+        .replace("\\012", "\n")
+        .replace("\\134", "\\");
+    format!("{}/self/stat", directory.trim_end_matches('/'))
+}
+
 /// User plus system CPU time of this process in clock ticks (1/100 s).
-async fn cpu_ticks() -> Option<u64> {
-    let data = read_all("/proc/self/stat").await?;
+async fn cpu_ticks(path: Option<&str>) -> Option<u64> {
+    let data = read_all(path?).await?;
     let text = String::from_utf8_lossy(&data);
     let (_, rest) = text.rsplit_once(')')?;
     let mut fields = rest.split_whitespace().skip(11);
@@ -195,6 +224,7 @@ pub struct Screen {
     interval_ms: i64,
     next_ms: i64,
     started_ms: Option<i64>,
+    cpu_stat: Option<String>,
     started_cpu: u64,
     /// Report mark: time, cpu, frames, bytes, rows.
     mark: (i64, u64, u64, u64, u64),
@@ -225,6 +255,7 @@ impl Screen {
             interval_ms: 1000 / i64::from(options.fps),
             next_ms: 0,
             started_ms: None,
+            cpu_stat: None,
             started_cpu: 0,
             mark: (0, 0, 0, 0, 0),
         };
@@ -243,7 +274,8 @@ impl Screen {
     ) -> Result<bool> {
         if self.started_ms.is_none() {
             let cpu = if recording() {
-                cpu_ticks().await.unwrap_or(0)
+                self.cpu_stat = Some(cpu_stat_path().await);
+                cpu_ticks(self.cpu_stat.as_deref()).await.unwrap_or(0)
             } else {
                 0
             };
@@ -333,9 +365,9 @@ impl Screen {
         let started = self.started_ms.unwrap_or(now_ms);
         let seconds = (now_ms - started).max(1).to_f64_rounded() / 1000.0;
         let cpu = match self.started_ms {
-            Some(_) if recording() => {
-                cpu_ticks().await.unwrap_or(self.started_cpu)
-            }
+            Some(_) if recording() => cpu_ticks(self.cpu_stat.as_deref())
+                .await
+                .unwrap_or(self.started_cpu),
             _ => self.started_cpu,
         };
         info!(
@@ -370,7 +402,9 @@ impl Screen {
         if now_ms - mark_ms < REPORT_MS || !recording() {
             return;
         }
-        let cpu = cpu_ticks().await.unwrap_or(mark_cpu);
+        let cpu = cpu_ticks(self.cpu_stat.as_deref())
+            .await
+            .unwrap_or(mark_cpu);
         let stats = self.session.stats();
         let seconds = (now_ms - mark_ms).to_f64_rounded() / 1000.0;
         let frames = stats.presented - mark_frames;

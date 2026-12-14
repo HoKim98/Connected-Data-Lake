@@ -62,9 +62,10 @@ use core::{ptr, slice, time::Duration};
 use polydoom_engine::{GameState, i_quit};
 use wasm_direct_core::{
     builtins,
-    error::bail,
+    error::{ErrorKind, bail},
     export,
     fd::AsRawFd,
+    path::PathBuf,
     primitive::{
         Primitive, ShortPrimitive, SignedPrimitive, SplitPrimitive,
         U64Primitive, UnsignedPrimitive,
@@ -73,7 +74,7 @@ use wasm_direct_core::{
     result::Result,
     tracing::{error, info, warn},
 };
-use wasm_direct_fs::{Filesystem, missing};
+use wasm_direct_fs::{filesystem::Filesystem, writer::Writer};
 
 use self::{
     args::{DEFAULT_ARGS, Launch},
@@ -261,19 +262,18 @@ pub(crate) async fn read_args() -> Result<String> {
     })
 }
 
-/// The wasm-direct-fs store under `root`; the root name lives as long as
-/// the work, the lifetime wasm-direct-fs names it for.
-pub(crate) fn open_store(root: &str) -> Filesystem {
-    Filesystem::new(String::from(root).leak())
-}
-
 /// The bytes of the store file `name`; a name the store lacks comes in from
 /// the same name under the run directory first.
-pub(crate) async fn load(store: &Filesystem, name: &str) -> Result<Vec<u8>> {
+pub(crate) async fn load(
+    store: &Filesystem<'_>,
+    name: &str,
+) -> Result<Vec<u8>> {
     match store.read(name).await {
-        Err(error) if missing(&error) => {
-            store.import(name, name, &[], false).await?;
-            store.read(name).await
+        Err(error) if *error.kind() == ErrorKind::NotFound => {
+            let bytes =
+                wasm_direct_core::fs::read(&PathBuf::try_from(name)?).await?;
+            Writer::new(store.root()).write(name, &bytes).await?;
+            Ok(bytes)
         }
         other => other,
     }
@@ -283,7 +283,7 @@ pub(crate) async fn load(store: &Filesystem, name: &str) -> Result<Vec<u8>> {
 /// answers the IWAD bytes and stages the PWADs and demo files. An IWAD
 /// that stays unread ends the run.
 pub(crate) async fn preload(
-    store: &Filesystem,
+    store: &Filesystem<'_>,
     names: &[String],
 ) -> Result<Vec<u8>> {
     let mut wad = Vec::new();
@@ -313,7 +313,10 @@ pub(crate) async fn preload(
 }
 
 /// Writes the files DOOM saved since the last call into the store.
-async fn flush_files(store: &Filesystem, mailbox: &mut Mailbox) -> Result<()> {
+async fn flush_files(
+    store: &Filesystem<'_>,
+    mailbox: &mut Mailbox,
+) -> Result<()> {
     let Some(state) = booted(mailbox) else {
         return Ok(());
     };
@@ -321,8 +324,9 @@ async fn flush_files(store: &Filesystem, mailbox: &mut Mailbox) -> Result<()> {
     if !files.has_pending() {
         return Ok(());
     }
+    let writer = Writer::new(store.root());
     for (name, data) in files.take_pending() {
-        store.write(&name, data.as_slice()).await?;
+        writer.write(&name, data.as_slice()).await?;
     }
     Ok(())
 }
@@ -526,7 +530,7 @@ pub async fn play() -> Result<()> {
     // earlier runs staged for boot. The run ends here, before any window
     // opens, when the IWAD stays unread. A watch runs no DOOM of its own and
     // loads nothing.
-    let store = open_store(&options.store);
+    let store = Filesystem::new(&options.store);
     let wad = if options.watch.is_some() {
         Vec::new()
     } else {
@@ -624,7 +628,7 @@ async fn run(
     wad: &[u8],
     args: &[u8],
     origin: i64,
-    store: &Filesystem,
+    store: &Filesystem<'_>,
     screen: &mut Option<screen::Screen>,
     mut link: Option<&mut Link>,
 ) -> Result<u32> {
@@ -769,7 +773,9 @@ async fn run(
 
     // A headless run leaves its last frame in the store.
     if link.is_none() && screen.is_none() {
-        store.write(FINAL_FRAME, mailbox.frame_image()).await?;
+        Writer::new(store.root())
+            .write(FINAL_FRAME, mailbox.frame_image())
+            .await?;
     }
     Ok(mailbox.frame_seq)
 }

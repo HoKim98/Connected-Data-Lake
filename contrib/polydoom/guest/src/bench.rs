@@ -33,12 +33,12 @@ use wasm_direct_core::{
     result::Result,
     tracing::info,
 };
+use wasm_direct_fs::{filesystem::Filesystem, writer::Writer};
 
 use crate::{
     args::Launch,
     booted, drain_all_console,
     mailbox::{Mailbox, STATUS_RUNNING},
-    open_store,
     platform::GuestPlatform,
     polydoom_boot, polydoom_frame, preload, read_args,
     screen::Options,
@@ -74,7 +74,8 @@ fn split_mode(text: &str) -> (Option<String>, String) {
 pub async fn bench() -> Result<()> {
     // Arguments.
     let text = read_args().await?;
-    let store = open_store(&Options::parse(&text).store);
+    let options = Options::parse(&text);
+    let store = Filesystem::new(&options.store);
     let (mode, doom_text) = split_mode(&text);
     let mode = mode.unwrap_or_else(|| String::from("w1"));
     let w2 = mode.eq_ignore_ascii_case("w2");
@@ -172,7 +173,10 @@ pub async fn bench() -> Result<()> {
     } else {
         "w1-final.frame"
     };
-    let saved = store.write(name, mailbox.frame_image()).await.map(drop);
+    let saved = Writer::new(store.root())
+        .write(name, mailbox.frame_image())
+        .await
+        .map(drop);
     info!(
         "polydoom-bench: frame {name} seq {} gametic {} saved {}",
         mailbox.frame_seq,
