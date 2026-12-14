@@ -79,6 +79,11 @@ fn wide(count: usize) -> u64 {
 
 /// Reads the text file `path` in place, up to `limit` bytes.
 async fn read_text((path, limit): (&str, u64)) -> Result<String> {
+    String::from_utf8(read_bytes(path, limit).await?).map_err(|_| input_error())
+}
+
+/// Reads a file whose size may be reported as zero by procfs.
+async fn read_bytes(path: &str, limit: u64) -> Result<Vec<u8>> {
     let path = PathBuf::try_from(path)?;
     let file = File::open(&path, FileOptions::default().read_only()).await?;
     let mut bytes = Vec::new();
@@ -106,7 +111,7 @@ async fn read_text((path, limit): (&str, u64)) -> Result<String> {
     let closed = file.close().await;
     read?;
     closed?;
-    String::from_utf8(bytes).map_err(|_| input_error())
+    Ok(bytes)
 }
 
 /// Writes one complete value to an existing sysfs attribute.
@@ -196,7 +201,53 @@ async fn read_proc(root: &str, (file, limit): (&str, u64)) -> Result<String> {
     read_text((&path, limit)).await
 }
 
-async fn os_release(mounts: &str) -> Result<String> {
+fn environment_value<'a>(
+    environment: &'a [u8],
+    key: &[u8],
+) -> Result<Option<&'a str>> {
+    environment
+        .split(|&byte| byte == 0)
+        .find_map(|entry| entry.strip_prefix(key))
+        .filter(|value| !value.is_empty())
+        .map(|value| core::str::from_utf8(value).map_err(|_| input_error()))
+        .transpose()
+}
+
+async fn os_release(mounts: &str, procfs: Option<&str>) -> Result<String> {
+    if let Some(procfs) = procfs {
+        let path = format!("{}/self/environ", procfs.trim_end_matches('/'));
+        match read_bytes(&path, 1 << 20).await {
+            Ok(environment) => {
+                if let Some(path) =
+                    environment_value(&environment, b"PICO_OS_RELEASE_FILE=")?
+                {
+                    if !path.starts_with('/') {
+                        return Err(ErrorKind::InvalidInput.into());
+                    }
+                    return read_text((path, 8192)).await;
+                }
+                if let Some(directory) =
+                    environment_value(&environment, b"CREDENTIALS_DIRECTORY=")?
+                        .filter(|path| path.starts_with('/'))
+                {
+                    let path = format!(
+                        "{}/os-release",
+                        directory.trim_end_matches('/')
+                    );
+                    match read_text((&path, 8192)).await {
+                        Err(error) if *error.kind() == ErrorKind::NotFound => {}
+                        result => return result,
+                    }
+                }
+            }
+            Err(error)
+                if matches!(
+                    error.kind(),
+                    ErrorKind::NotFound | ErrorKind::PermissionDenied
+                ) => {}
+            Err(error) => return Err(error),
+        }
+    }
     // os-release(5) puts the administrator's file ahead of the vendor's.
     for source in ["/etc/os-release", "/usr/lib/os-release"] {
         match read_text((source, 8192)).await {
@@ -396,7 +447,7 @@ async fn linux() -> String {
         join_all(PROC_FIELDS.map(|(_, file)| async move {
             read_proc(procfs?, file).await.ok()
         })),
-        join(os_release(&mounts), network),
+        join(os_release(&mounts, procfs), network),
     )
     .await;
     let mut body = String::from("{");
