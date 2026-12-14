@@ -7,6 +7,8 @@
 //! `PICO_ASSET_ROOT` and `PICO_STORE_ROOT` to absolute directories. The
 //! store uses the service's `STATE_DIRECTORY` when no explicit root is set.
 //! Both roots otherwise use the working directory reported by the OS.
+//! The service may select an LED from the kernel's LED class with
+//! `PICO_LED_NAME`. An unambiguous LED is selected automatically otherwise.
 //! Kernel and LED attributes are accessed in place.
 
 #![feature(type_alias_impl_trait)]
@@ -68,6 +70,7 @@ struct Assets {
     page: Vec<u8>,
     /// The build facts as JSON.
     build: Vec<u8>,
+    led_name: Option<String>,
 }
 
 /// Answers the error of a malformed input.
@@ -289,30 +292,27 @@ async fn os_release(mounts: &str, procfs: Option<&str>) -> Result<String> {
             result => return result,
         }
     }
-    // A read-only bind can carry the host's release file or its directory.
+    // A read-only bind can carry the host's release file or an ancestor.
     let installed = ["/etc/os-release", "/usr/lib/os-release"];
     for source in installed {
-        for path in mounts.lines().filter_map(|line| {
-            let (mount, _) = line.split_once(" - ")?;
-            let mut fields = mount.split_ascii_whitespace().skip(3);
-            let root = fields.next()?;
-            let path = fields.next().filter(|path| path.starts_with('/'))?;
-            let options = fields.next()?;
-            if !options.split(',').any(|option| option == "ro") {
-                return None;
-            }
-            if root == source {
-                return Some(mount_path(path));
-            }
-            let (directory, file) = source.rsplit_once('/')?;
-            (root == directory).then(|| {
-                let path = mount_path(path);
-                format!("{}/{file}", path.trim_end_matches('/'))
-            })
-        }) {
-            match read_text((&path, 8192)).await {
-                Err(error) if *error.kind() == ErrorKind::NotFound => {}
-                result => return result,
+        let prefixes = core::iter::once(source.len()).chain(
+            source
+                .rmatch_indices('/')
+                .map(|(end, _)| end)
+                .filter(|&end| end != 0),
+        );
+        for end in prefixes {
+            let relative = &source[end..];
+            for path in read_only_mounts(mounts, &source[..end]) {
+                let path = if relative.is_empty() {
+                    path
+                } else {
+                    format!("{}{relative}", path.trim_end_matches('/'))
+                };
+                match read_text((&path, 8192)).await {
+                    Err(error) if *error.kind() == ErrorKind::NotFound => {}
+                    result => return result,
+                }
             }
         }
     }
@@ -326,6 +326,21 @@ async fn os_release(mounts: &str, procfs: Option<&str>) -> Result<String> {
     Err(ErrorKind::NotFound.into())
 }
 
+fn read_only_mounts<'a>(
+    mounts: &'a str,
+    source: &'a str,
+) -> impl Iterator<Item = String> + 'a {
+    mounts.lines().filter_map(move |line| {
+        let (mount, _) = line.split_once(" - ")?;
+        let mut fields = mount.split_ascii_whitespace().skip(3);
+        let root = fields.next()?;
+        let path = fields.next().filter(|path| path.starts_with('/'))?;
+        let options = fields.next()?;
+        (root == source && options.split(',').any(|option| option == "ro"))
+            .then(|| mount_path(path))
+    })
+}
+
 /// Reads the route table each time so a change of interface is visible.
 async fn network_directory(procfs: &str, sysfs: &str) -> Option<String> {
     let routes = read_proc(procfs, ROUTES).await.ok()?;
@@ -336,8 +351,8 @@ async fn network_directory(procfs: &str, sysfs: &str) -> Option<String> {
     ))
 }
 
-/// Finds the single LED with a kernel trigger, brightness and maximum.
-async fn led_directory(sysfs: &str) -> Result<String> {
+/// Finds the selected LED, or the single usable LED when none is selected.
+async fn led_directory(sysfs: &str, led_name: Option<&str>) -> Result<String> {
     let leds = format!("{}/class/leds", sysfs.trim_end_matches('/'));
     let root = PathBuf::try_from(leds.as_str())?;
     let mut entries = builtins::fs_stream::listdir(&root).await?;
@@ -348,7 +363,8 @@ async fn led_directory(sysfs: &str) -> Result<String> {
         }
         let name = entry.name().map_err(|_| input_error())?;
         let Ok(name) = name.to_str() else { continue };
-        if matches!(name, "." | "..") {
+        if matches!(name, "." | "..") || led_name.is_some_and(|led| led != name)
+        {
             continue;
         }
         let directory = format!("{leds}/{name}");
@@ -422,7 +438,7 @@ fn memory_kb(content: &str, name: &str) -> Result<u64> {
 }
 
 /// Answers the board status as JSON, with the address the page listens on.
-async fn status(address: SocketAddr) -> Result<String> {
+async fn status(address: SocketAddr, led_name: Option<&str>) -> Result<String> {
     let mounts = read_text(MOUNTINFO).await?;
     let procfs = filesystem_root(&mounts, "proc")?;
     let sysfs = filesystem_root(&mounts, "sysfs")?;
@@ -437,7 +453,7 @@ async fn status(address: SocketAddr) -> Result<String> {
             [CPUINFO, MEMINFO, UPTIME, OSRELEASE]
                 .map(|file| read_proc(&procfs, file)),
         ),
-        join(network, led_directory(&sysfs)),
+        join(network, led_directory(&sysfs, led_name)),
     )
     .await;
     let [cpu, memory, uptime, kernel]: [String; 4] =
@@ -531,9 +547,10 @@ async fn linux() -> String {
 }
 
 /// Blinks the LED and restores its trigger and brightness.
-async fn blink() -> Result<String> {
+async fn blink(led_name: Option<&str>) -> Result<String> {
     let mounts = read_text(MOUNTINFO).await?;
-    let directory = led_directory(&filesystem_root(&mounts, "sysfs")?).await?;
+    let directory =
+        led_directory(&filesystem_root(&mounts, "sysfs")?, led_name).await?;
     let trigger = format!("{directory}/trigger");
     let level = format!("{directory}/brightness");
     let maximum = format!("{directory}/max_brightness");
@@ -685,9 +702,9 @@ async fn handle(
                     .await;
             }
             let _lock = LedLock;
-            blink().await
+            blink(assets.led_name.as_deref()).await
         }
-        Endpoint::Status => status(address).await,
+        Endpoint::Status => status(address, assets.led_name.as_deref()).await,
     };
     match result {
         Ok(body) => json(fd, 200, body.as_bytes()).await,
@@ -790,6 +807,8 @@ pub async fn serve() -> Result<()> {
     let assets = Assets {
         page: store.read(INDEX).await?,
         build: store.read(BUILD).await?,
+        led_name: environment_value(&environment, b"PICO_LED_NAME=")?
+            .map(String::from),
     };
     let listener = builtins::socket::bind_tcp(address).await?;
     builtins::socket::listen(
