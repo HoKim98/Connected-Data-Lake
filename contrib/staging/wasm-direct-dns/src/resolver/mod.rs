@@ -13,11 +13,11 @@ use wasm_direct_core::{
     builtins::{clock, socket, time},
     error::{ErrorKind, bail},
     fd::{AsRawFd, RawFd},
-    fs,
     futures::future::{Either, select},
-    path::PathBuf,
     result::Result,
 };
+#[cfg(not(target_os = "linux"))]
+use wasm_direct_core::{fs, path::PathBuf};
 
 use crate::query::Query;
 
@@ -45,15 +45,17 @@ impl Resolver {
         if servers.is_empty() {
             bail!(NotFound, "zero IPv4 name servers");
         }
-        let hosts = if let Some(path) = Self::hosts()? {
-            match fs::read(&path).await {
-                Err(error) if *error.kind() == ErrorKind::NotFound => {
-                    Vec::new()
-                }
-                hosts => hosts?,
-            }
+        #[cfg(target_os = "linux")]
+        let hosts = Self::system_file(HOSTS).await;
+        #[cfg(not(target_os = "linux"))]
+        let hosts = if let Some(path) = Self::hosts_path()? {
+            fs::read(&path).await
         } else {
-            Vec::new()
+            Ok(Vec::new())
+        };
+        let hosts = match hosts {
+            Err(error) if *error.kind() == ErrorKind::NotFound => Vec::new(),
+            hosts => hosts?,
         };
         Ok(Self { hosts, servers })
     }
@@ -151,7 +153,7 @@ cfg_select! {
 
         impl Resolver {
             /// Answers the hosts file from the Windows TCP/IP database path.
-            fn hosts() -> Result<Option<PathBuf>> {
+            fn hosts_path() -> Result<Option<PathBuf>> {
                 tcpip_database_directory()?
                     .map(|directory| {
                         Ok(PathBuf::try_from(directory)?.join(HOSTS))
@@ -200,14 +202,28 @@ cfg_select! {
 
         impl Resolver {
             /// Answers the hosts file of the machine.
-            fn hosts() -> Result<Option<PathBuf>> {
+            #[cfg(not(target_os = "linux"))]
+            fn hosts_path() -> Result<Option<PathBuf>> {
                 PathBuf::try_new(HOSTS).map(Some)
+            }
+
+            /// Reads a resolver file, including its visible path when Linux
+            /// exposes it only through a read-only bind mount.
+            async fn system_file(path: &str) -> Result<Vec<u8>> {
+                cfg_select! {
+                    target_os = "linux" => {
+                        wasm_direct_host::mounts::Mounts::read_system_file(
+                            &[path],
+                        ).await
+                    }
+                    _ => fs::read(&PathBuf::try_new(path)?).await,
+                }
             }
 
             /// Answers the IPv4 name servers of the `nameserver` lines of
             /// `/etc/resolv.conf` through one eDMA read of the whole file.
             async fn machine() -> Result<Vec<SocketAddr>> {
-                let text = fs::read(&PathBuf::try_new(RESOLV_CONF)?).await?;
+                let text = Self::system_file(RESOLV_CONF).await?;
                 let mut servers = Vec::new();
                 for line in text.split(|byte| *byte == LINE) {
                     let line = str::from_utf8(line).unwrap_or_default();

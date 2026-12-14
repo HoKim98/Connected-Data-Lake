@@ -271,6 +271,18 @@ pub(super) const OS_RELEASE_ENV: &str = "WASM_DIRECT_CONTROLLER_OS_RELEASE_FILE"
 #[cfg(target_os = "linux")]
 pub(super) const OS_RELEASE_ID: &str = "update-os-release-file";
 
+/// The credential directory systemd supplies to the controller service.
+#[cfg(target_os = "linux")]
+pub(super) const CREDENTIALS_ENV: &str = "CREDENTIALS_DIRECTORY";
+
+/// An explicit credential directory for installer selection.
+#[cfg(target_os = "linux")]
+pub(super) const CREDENTIALS_ID: &str = "update-credentials-directory";
+
+/// The service credential containing the release of the target system.
+#[cfg(target_os = "linux")]
+pub(super) const OS_RELEASE_CREDENTIAL: &str = "os-release";
+
 /// The filter of `TASKKILL` ahead of the image of this controller: the
 /// processes of every other image.
 #[cfg(target_os = "windows")]
