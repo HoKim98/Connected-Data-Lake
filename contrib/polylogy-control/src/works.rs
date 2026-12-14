@@ -236,8 +236,9 @@ async fn call(config: &Config, call: Call) -> Result<Value> {
         Call::VmPlan {
             id,
             functions,
-            spec,
+            mut spec,
         } => {
+            vm::resolve_machine(config, &mut spec).await?;
             let mut passthrough = Vec::with_capacity(functions.len());
             for function in functions {
                 let identity = pci::function(config, &function).await?;

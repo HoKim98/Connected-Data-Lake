@@ -35,7 +35,8 @@ pub struct VmSpec {
     /// The qemu tool name or path. An omitted value resolves the system
     /// emulator for the host architecture using the configured tool paths.
     pub qemu: String,
-    /// The `-machine` value.
+    /// The `-machine` value. An omitted value selects a PCIe machine for
+    /// the host architecture.
     pub machine: String,
     /// The `-cpu` value.
     pub cpu: String,
@@ -68,7 +69,7 @@ impl Default for VmSpec {
     fn default() -> Self {
         Self {
             qemu: String::new(),
-            machine: String::from("q35,accel=kvm,kernel-irqchip=split"),
+            machine: String::new(),
             cpu: String::from("host"),
             vcpus: 0,
             memory_mib: 8192,
@@ -289,6 +290,15 @@ pub fn arguments(
     vcpus: u32,
     files: &VmFiles,
 ) -> Vec<String> {
+    let mut machine = spec.machine.clone();
+    let model = machine.split(',').next().unwrap_or_default();
+    let virt = model == "virt" || model.starts_with("virt-");
+    if spec.iommu
+        && virt
+        && !machine.split(',').any(|part| part.starts_with("iommu="))
+    {
+        machine.push_str(",iommu=smmuv3");
+    }
     let mut argv: Vec<String> = Vec::new();
     let mut push = |flag: &str, value: String| {
         argv.push(String::from(flag));
@@ -300,7 +310,9 @@ pub fn arguments(
         "-smbios",
         format!("type=1,uuid={id},serial=polylogy-{id},product=polylogy-vm"),
     );
-    push("-machine", spec.machine.clone());
+    if !machine.is_empty() {
+        push("-machine", machine);
+    }
     push("-cpu", spec.cpu.clone());
     push("-smp", format!("{vcpus}"));
     push("-m", format!("{}M", spec.memory_mib));
@@ -320,7 +332,7 @@ pub fn arguments(
     );
     let last = vcpus.saturating_sub(1);
     push("-numa", format!("node,nodeid=0,cpus=0-{last},memdev=mem0"));
-    if spec.iommu {
+    if spec.iommu && !virt {
         push(
             "-device",
             String::from("intel-iommu,intremap=on,caching-mode=on"),
@@ -384,10 +396,7 @@ pub fn group_of(config: &Config, id: &str) -> Group {
     Group::named(config, &format!("vm-{id}"))
 }
 
-async fn qemu_program(config: &Config, spec: &VmSpec) -> Result<String> {
-    if !spec.qemu.is_empty() {
-        return process::resolve(config, &spec.qemu).await;
-    }
+async fn host_architecture(config: &Config) -> Result<String> {
     let uname = process::run(config, "uname", &["-m"]).await?.success()?;
     let arch = uname.stdout.trim();
     if arch.is_empty()
@@ -398,13 +407,33 @@ async fn qemu_program(config: &Config, spec: &VmSpec) -> Result<String> {
         bail!(InvalidData, "uname did not report a valid machine architecture");
     }
     // QEMU groups the kernel's architecture variants under one binary.
-    let arch = match arch {
+    Ok(String::from(match arch {
         "i386" | "i486" | "i586" | "i686" => "i386",
         "armv5tel" | "armv6l" | "armv7l" | "armv8l" => "arm",
         "ppc64le" => "ppc64",
         _ => arch,
+    }))
+}
+
+pub(crate) async fn resolve_machine(
+    config: &Config,
+    spec: &mut VmSpec,
+) -> Result<()> {
+    if !spec.machine.is_empty() {
+        return Ok(());
+    }
+    let arch = host_architecture(config).await?;
+    set_default_machine(spec, &arch)
+}
+
+fn set_default_machine(spec: &mut VmSpec, arch: &str) -> Result<()> {
+    let machine = match arch {
+        "x86_64" | "i386" => "q35,accel=kvm,kernel-irqchip=split",
+        "aarch64" | "arm" => "virt,accel=kvm",
+        _ => bail!(Unsupported, "Set a QEMU machine for architecture {arch}"),
     };
-    process::resolve(config, &format!("qemu-system-{arch}")).await
+    spec.machine = String::from(machine);
+    Ok(())
 }
 
 /// Starts the VM of a lease: cgroup on the NUMA node, `cgexec` + qemu
@@ -415,7 +444,20 @@ pub async fn start(
     spec: &VmSpec,
     functions: &[Passthrough],
 ) -> Result<Running> {
-    let qemu = qemu_program(config, spec).await?;
+    let mut resolved = spec.clone();
+    let arch = if resolved.qemu.is_empty() || resolved.machine.is_empty() {
+        host_architecture(config).await?
+    } else {
+        String::new()
+    };
+    if resolved.machine.is_empty() {
+        set_default_machine(&mut resolved, &arch)?;
+    }
+    if resolved.qemu.is_empty() {
+        resolved.qemu = format!("qemu-system-{arch}");
+    }
+    let qemu = process::resolve(config, &resolved.qemu).await?;
+    let spec = &resolved;
     let numa = spec.numa.or_else(|| shared_numa(functions));
     let memory = memory(config, numa, spec).await?;
     let mut group = group_of(config, id);
