@@ -2,8 +2,9 @@
 //! overview and an LED blink, over HTTP.
 //!
 //! The address to listen on arrives on standard input. The page and the
-//! build facts come from the wasm-direct-fs store under the working
-//! directory, which takes in the two served files from `assets/` at start.
+//! build facts come from the wasm-direct-fs store, which takes in the two
+//! served files from `assets/` at start. The service may set
+//! `PICO_ASSET_ROOT` and `PICO_STORE_ROOT` to absolute directories.
 //! Kernel and LED attributes are accessed in place.
 
 #![feature(type_alias_impl_trait)]
@@ -42,7 +43,7 @@ use wasm_direct_fs::{filesystem::Filesystem, writer::Writer};
 use self::consts::{
     ADDRESS_CHUNK, BLINK_CYCLES, BLINK_PHASE, BUILD, CONNECTIONS, CPUINFO,
     HEADER_CHUNK, HEADER_LIMIT, INDEX, MEMINFO, MOUNTINFO, NETWORK, OSRELEASE,
-    PROC_FIELDS, ROUTES, STORE_ROOT, UPTIME,
+    PROC_FIELDS, ROUTES, UPTIME,
 };
 
 mod consts;
@@ -213,39 +214,50 @@ fn environment_value<'a>(
         .transpose()
 }
 
+async fn process_environment(procfs: Option<&str>) -> Result<Vec<u8>> {
+    let Some(procfs) = procfs else {
+        return Ok(Vec::new());
+    };
+    let path = format!("{}/self/environ", procfs.trim_end_matches('/'));
+    match read_bytes(&path, 1 << 20).await {
+        Err(error)
+            if matches!(
+                error.kind(),
+                ErrorKind::NotFound | ErrorKind::PermissionDenied
+            ) =>
+        {
+            Ok(Vec::new())
+        }
+        result => result,
+    }
+}
+
+fn configured_path<'a>(
+    environment: &'a [u8],
+    key: &[u8],
+) -> Result<Option<&'a str>> {
+    match environment_value(environment, key)? {
+        Some(path) if !path.starts_with('/') => {
+            Err(ErrorKind::InvalidInput.into())
+        }
+        value => Ok(value),
+    }
+}
+
 async fn os_release(mounts: &str, procfs: Option<&str>) -> Result<String> {
-    if let Some(procfs) = procfs {
-        let path = format!("{}/self/environ", procfs.trim_end_matches('/'));
-        match read_bytes(&path, 1 << 20).await {
-            Ok(environment) => {
-                if let Some(path) =
-                    environment_value(&environment, b"PICO_OS_RELEASE_FILE=")?
-                {
-                    if !path.starts_with('/') {
-                        return Err(ErrorKind::InvalidInput.into());
-                    }
-                    return read_text((path, 8192)).await;
-                }
-                if let Some(directory) =
-                    environment_value(&environment, b"CREDENTIALS_DIRECTORY=")?
-                        .filter(|path| path.starts_with('/'))
-                {
-                    let path = format!(
-                        "{}/os-release",
-                        directory.trim_end_matches('/')
-                    );
-                    match read_text((&path, 8192)).await {
-                        Err(error) if *error.kind() == ErrorKind::NotFound => {}
-                        result => return result,
-                    }
-                }
-            }
-            Err(error)
-                if matches!(
-                    error.kind(),
-                    ErrorKind::NotFound | ErrorKind::PermissionDenied
-                ) => {}
-            Err(error) => return Err(error),
+    let environment = process_environment(procfs).await?;
+    if let Some(path) = configured_path(&environment, b"PICO_OS_RELEASE_FILE=")?
+    {
+        return read_text((path, 8192)).await;
+    }
+    if let Some(directory) =
+        environment_value(&environment, b"CREDENTIALS_DIRECTORY=")?
+            .filter(|path| path.starts_with('/'))
+    {
+        let path = format!("{}/os-release", directory.trim_end_matches('/'));
+        match read_text((&path, 8192)).await {
+            Err(error) if *error.kind() == ErrorKind::NotFound => {}
+            result => return result,
         }
     }
     // A read-only bind can carry the host's release inside a container.
@@ -726,10 +738,18 @@ async fn listen_address() -> Result<SocketAddr> {
 #[export]
 pub async fn serve() -> Result<()> {
     let address = listen_address().await?;
-    let store = Filesystem::new(STORE_ROOT);
-    let writer = Writer::new(STORE_ROOT);
+    let mounts = read_text(MOUNTINFO).await.unwrap_or_default();
+    let procfs = filesystem_mount(&mounts, "proc");
+    let environment = process_environment(procfs.as_deref()).await?;
+    let source =
+        configured_path(&environment, b"PICO_ASSET_ROOT=")?.unwrap_or(".");
+    let root =
+        configured_path(&environment, b"PICO_STORE_ROOT=")?.unwrap_or(".");
+    let store = Filesystem::new(root);
+    let writer = Writer::new(root);
+    let source = PathBuf::try_from(source)?;
     for name in [INDEX, BUILD] {
-        let contents = fs::read(&PathBuf::try_from(name)?).await?;
+        let contents = fs::read(&source.join(name)).await?;
         writer.write(name, &contents).await?;
     }
     let assets = Assets {

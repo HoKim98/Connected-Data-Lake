@@ -76,9 +76,6 @@ pub(crate) const MEMINFO: (&str, u64) = ("meminfo", 16_384);
 /// The kernel file of the kernel release and the bytes it reads at most.
 pub(crate) const OSRELEASE: (&str, u64) = ("sys/kernel/osrelease", 256);
 
-/// The wasm-direct-fs root of the store: the working directory.
-pub(crate) const STORE_ROOT: &str = ".";
-
 /// The kernel file of the seconds since boot and the bytes it reads at
 /// most.
 pub(crate) const UPTIME: (&str, u64) = ("uptime", 256);
