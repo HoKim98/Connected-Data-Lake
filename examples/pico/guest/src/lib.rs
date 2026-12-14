@@ -6,6 +6,7 @@
 //! served files from `assets/` at start. The service may set
 //! `PICO_ASSET_ROOT` and `PICO_STORE_ROOT` to absolute directories. The
 //! store uses the service's `STATE_DIRECTORY` when no explicit root is set.
+//! Both roots otherwise use the working directory reported by the OS.
 //! Kernel and LED attributes are accessed in place.
 
 #![feature(type_alias_impl_trait)]
@@ -245,14 +246,14 @@ fn configured_path<'a>(
     }
 }
 
-fn store_root(environment: &[u8]) -> Result<&str> {
+fn store_root(environment: &[u8]) -> Result<Option<&str>> {
     if let Some(path) = configured_path(environment, b"PICO_STORE_ROOT=")? {
-        return Ok(path);
+        return Ok(Some(path));
     }
     let Some(directories) =
         environment_value(environment, b"STATE_DIRECTORY=")?
     else {
-        return Ok(".");
+        return Ok(None);
     };
     let path = directories
         .split_once(':')
@@ -260,7 +261,16 @@ fn store_root(environment: &[u8]) -> Result<&str> {
     if !path.starts_with('/') {
         return Err(ErrorKind::InvalidInput.into());
     }
-    Ok(path)
+    Ok(Some(path))
+}
+
+/// Uses the kernel's working-directory link in the visible procfs. The
+/// relative directory keeps local launches working without a procfs mount.
+fn working_directory(procfs: Option<&str>) -> String {
+    match procfs {
+        Some(root) => format!("{}/self/cwd", root.trim_end_matches('/')),
+        None => String::from("."),
+    }
 }
 
 async fn os_release(mounts: &str, procfs: Option<&str>) -> Result<String> {
@@ -760,9 +770,11 @@ pub async fn serve() -> Result<()> {
     let mounts = read_text(MOUNTINFO).await.unwrap_or_default();
     let procfs = filesystem_mount(&mounts, "proc");
     let environment = process_environment(procfs.as_deref()).await?;
-    let source =
-        configured_path(&environment, b"PICO_ASSET_ROOT=")?.unwrap_or(".");
+    let source = configured_path(&environment, b"PICO_ASSET_ROOT=")?;
     let root = store_root(&environment)?;
+    let working = working_directory(procfs.as_deref());
+    let source = source.unwrap_or(&working);
+    let root = root.unwrap_or(&working);
     let store = Filesystem::new(root);
     let writer = Writer::new(root);
     let source = PathBuf::try_from(source)?;
