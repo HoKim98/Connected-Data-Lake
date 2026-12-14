@@ -76,20 +76,20 @@ pub(crate) const QUERY: char = '?';
 /// the machine.
 pub(crate) const SCRIPT: &str = r#":; # The direct invitation of this computer to a Data Pond account. Linux and
 :; # macOS: curl -fsSL <go link> | sh. Windows: curl.exe -fsSL <go link> | cmd /q /k @echo off
-:; here=http://127.0.0.1:17832
+:; here='{controller}'
 :; status=$(curl -s -o /dev/null -w '%{http_code}' "$here/v1/info"); code=$?
 :; if [ "$status" = 200 ]; then
 :;   exec curl -fsS "$here/v1/account/invite/{token}"
 :; fi
 :; echo "HTTP $status at $here: install the Data Pond controller on this computer first." >&2
-:; echo "Install command: curl -fsSL https://get.mobilex.kr | sh" >&2
+:; echo "Install command: curl -fsSL {release} | sh" >&2
 :; echo "Then run the same command again." >&2
 :; exit $((code ? code : 1))
-@curl.exe -fsS http://127.0.0.1:17832/v1/account/invite/{token} 2>NUL
+@curl.exe -fsS "{controller}/v1/account/invite/{token}" 2>NUL
 @if not errorlevel 1 exit
-@for /f %a in ('curl.exe -s -o NUL -w "%{http_code}" http://127.0.0.1:17832/v1/info') do @set status=%a
-@echo HTTP %status% at http://127.0.0.1:17832: install the Data Pond controller on this computer first. 1>&2
-@echo Install: the installation page of https://console.mobilex.kr 1>&2
+@for /f %a in ('curl.exe -s -o NUL -w "%{http_code}" "{controller}/v1/info"') do @set status=%a
+@echo HTTP %status% at {controller}: install the Data Pond controller on this computer first. 1>&2
+@echo Install: the installation page of {console} 1>&2
 @echo Then run the same command again. 1>&2
 @exit 1
 "#;

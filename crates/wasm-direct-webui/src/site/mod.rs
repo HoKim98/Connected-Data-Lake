@@ -33,15 +33,19 @@ const STARTUP_LINKS: &str = concat!(
     "</assets/modec.js>; rel=modulepreload",
 );
 
-/// Start the anonymous discovery request while the browser loads modules.
-fn startup_links(controller_url: &str) -> String {
+fn loopback_origin(controller_url: &str) -> Option<&str> {
     let origin = controller_url.trim_end_matches('/');
     let loopback = origin
         .strip_prefix("http://")
         .or_else(|| origin.strip_prefix("https://"))
         .and_then(|authority| authority.parse::<SocketAddr>().ok())
         .is_some_and(|address| address.ip().is_loopback());
-    if loopback {
+    loopback.then_some(origin)
+}
+
+/// Start the anonymous discovery request while the browser loads modules.
+fn startup_links(controller_url: &str) -> String {
+    if let Some(origin) = loopback_origin(controller_url) {
         format!(
             "<{origin}>; rel=preconnect; crossorigin, \
              <{origin}/v1/info>; rel=preload; as=fetch; crossorigin; fetchpriority=high, \
@@ -50,6 +54,21 @@ fn startup_links(controller_url: &str) -> String {
     } else {
         String::from(STARTUP_LINKS)
     }
+}
+
+/// Returns the HTTP origin in a form safe to interpolate into either shell.
+fn script_origin(url: &str) -> Option<&str> {
+    let (scheme, rest) = url.split_once("://")?;
+    let authority = rest.split('/').next()?;
+    if !matches!(scheme, "http" | "https")
+        || authority.is_empty()
+        || !authority.bytes().all(|byte| {
+            byte.is_ascii_alphanumeric() || b".-:[]".contains(&byte)
+        })
+    {
+        return None;
+    }
+    url.get(..scheme.len() + 3 + authority.len())
 }
 
 // 교시: "아예 계정에 직접 초대받는 구현도 추가하라. 즉, 초대 링크를 받으면 그
@@ -113,6 +132,8 @@ impl Site {
         &self,
         handle: HttpHandle,
         controller_url: &str,
+        release_manifest: &str,
+        console_origin: &str,
     ) -> Result<HttpResponse> {
         let view = handle.path().split(SEPARATOR).nth(1);
         let path = match handle.path() {
@@ -122,7 +143,12 @@ impl Site {
             path if path == INDEX
                 || (path == "/join" && !self.views.is_empty()) =>
             {
-                match Self::join(&handle) {
+                match Self::join(
+                    &handle,
+                    controller_url,
+                    release_manifest,
+                    console_origin,
+                ) {
                     Some(script) => {
                         let mut response = handle.ok().await?;
                         response.append_header(CONTENT_TYPE, TEXT);
@@ -187,7 +213,12 @@ impl Site {
             || (agent.starts_with(MOZILLA) && !agent.contains(SHELL))
     }
 
-    fn join(handle: &HttpHandle) -> Option<String> {
+    fn join(
+        handle: &HttpHandle,
+        controller_url: &str,
+        release_manifest: &str,
+        console_origin: &str,
+    ) -> Option<String> {
         if Self::browser(handle) {
             return None;
         }
@@ -206,7 +237,22 @@ impl Site {
                 .chars()
                 .all(|one| one.is_ascii_alphanumeric() || MARKS.contains(one))
         });
-        plain.then(|| SCRIPT.replace(TOKEN, token))
+        if !plain {
+            return None;
+        }
+        let controller = loopback_origin(controller_url)?;
+        if script_origin(controller)? != controller {
+            return None;
+        }
+        let release = script_origin(release_manifest)?;
+        let console = script_origin(console_origin)?;
+        Some(
+            SCRIPT
+                .replace("{controller}", controller)
+                .replace("{release}", release)
+                .replace("{console}", console)
+                .replace(TOKEN, token),
+        )
     }
 }
 
@@ -252,6 +298,9 @@ mod cases {
     const SCRIPT_ASSET: &str = "/assets/app.js";
     const DOCUMENT_ASSET: &str = "/assets/index.html";
     const STYLESHEET_ASSET: &str = "/assets/style.css";
+    const CONTROLLER: &str = "http://127.0.0.1:27832";
+    const RELEASE: &str = "https://release.example";
+    const CONSOLE: &str = "https://console.example";
 
     #[test]
     fn discovery_hints_only_loopback_origins() {
@@ -297,7 +346,12 @@ mod cases {
             winget: String::new(),
         };
         Site::new(assets)?
-            .send(handle, "http://127.0.0.1:17832")
+            .send(
+                handle,
+                CONTROLLER,
+                "https://release.example/downloads/manifest.json",
+                CONSOLE,
+            )
             .await
     }
 
@@ -365,7 +419,11 @@ mod cases {
             let (answers, assets) = answers.unwrap();
             let manifest = manifest.unwrap();
             let token = PATHS[4].trim_start_matches("/?join=");
-            let script = SCRIPT.replace(TOKEN, token);
+            let script = SCRIPT
+                .replace("{controller}", CONTROLLER)
+                .replace("{release}", RELEASE)
+                .replace("{console}", CONSOLE)
+                .replace(TOKEN, token);
             let expected = [
                 (200, manifest.clone()),
                 (200, lib.clone()),
@@ -388,8 +446,8 @@ mod cases {
                     if path == DOCUMENT_ASSET {
                         assert_eq!(
                             asset.link.strip_prefix(
-                                "<http://127.0.0.1:17832>; rel=preconnect; crossorigin, \
-                                 <http://127.0.0.1:17832/v1/info>; rel=preload; as=fetch; crossorigin; fetchpriority=high, "
+                                "<http://127.0.0.1:27832>; rel=preconnect; crossorigin, \
+                                 <http://127.0.0.1:27832/v1/info>; rel=preload; as=fetch; crossorigin; fetchpriority=high, "
                             ),
                             Some(STARTUP_LINKS)
                         );

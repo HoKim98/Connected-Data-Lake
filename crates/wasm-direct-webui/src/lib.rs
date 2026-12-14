@@ -101,7 +101,12 @@ async fn handle(handle: HttpHandle) -> Result<HttpResponse> {
         response.send().await
     } else {
         Site::new(config.assets)?
-            .send(handle, &config.controller_url)
+            .send(
+                handle,
+                &config.controller_url,
+                &config.release_manifest,
+                &config.console_origin,
+            )
             .await
     }
 }
