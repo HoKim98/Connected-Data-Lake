@@ -184,6 +184,44 @@ impl Config {
     pub fn state_path(&self, name: &str) -> String {
         format!("{}/{name}", self.state)
     }
+
+    /// Reads the service's OS release credential or the operating system's
+    /// release file, including read-only bind mounts of the installed file.
+    pub async fn os_release(&self) -> Result<Option<String>> {
+        if let Ok(environment) = attr::read(&self.proc_path("environ")).await
+            && let Some(path) = credential_path(&environment, "os-release")
+            && let Some(release) = attr::text_opt(&path).await?
+        {
+            return Ok(Some(release));
+        }
+        // os-release(5) gives the administrator's file precedence.
+        let mut table = None;
+        for source in ["/etc/os-release", "/usr/lib/os-release"] {
+            if let Some(release) = attr::text_opt(source).await? {
+                return Ok(Some(release));
+            }
+            if table.is_none() {
+                table =
+                    Some(attr::text(&self.proc_path("mountinfo")).await.ok());
+            }
+            for path in table
+                .as_ref()
+                .and_then(Option::as_deref)
+                .into_iter()
+                .flat_map(str::lines)
+                .filter_map(Mount::parse)
+                .filter(|mount| mount.is_read_only_bind_of(source))
+                .map(|mount| mount.path())
+            {
+                if path != source
+                    && let Some(release) = attr::text_opt(&path).await?
+                {
+                    return Ok(Some(release));
+                }
+            }
+        }
+        Ok(None)
+    }
 }
 
 pub(crate) struct Mount<'a> {
@@ -225,6 +263,11 @@ impl<'a> Mount<'a> {
             .replace("\\134", "\\")
     }
 
+    fn is_read_only_bind_of(&self, source: &str) -> bool {
+        self.root == source
+            && self.options.split(',').any(|option| option == "ro")
+    }
+
     pub(crate) fn find(table: &'a str, filesystem: &str) -> Option<String> {
         let mut mounts = table
             .lines()
@@ -263,18 +306,38 @@ async fn device_mount(table: &str) -> Option<String> {
     {
         let device = mounts.iter().find(|mount| {
             mount.id == pts.parent
+                && mount.root == "/"
                 && matches!(mount.filesystem, "devtmpfs" | "tmpfs")
         });
         if let Some(device) = device {
             let path = device.path();
-            if attr::exists(&format!("{}/null", path.trim_end_matches('/')))
-                .await
-            {
+            if has_null_device(&path).await {
                 return Some(path);
             }
         }
     }
-    Mount::find(table, "devtmpfs")
+    if let Some(path) = Mount::find(table, "devtmpfs") {
+        return Some(path);
+    }
+    // A container can expose its device filesystem without mounting devpts.
+    for mount in mounts.iter().filter(|mount| {
+        mount.root == "/"
+            && mount.filesystem == "tmpfs"
+            && !mount.options.split(',').any(|option| option == "nodev")
+    }) {
+        let path = mount.path();
+        if has_null_device(&path).await {
+            return Some(path);
+        }
+    }
+    None
+}
+
+async fn has_null_device(directory: &str) -> bool {
+    let path = format!("{}/null", directory.trim_end_matches('/'));
+    attr::metadata(&path).await.is_ok_and(|metadata| {
+        matches!(metadata.ty(), wasm_direct_core::fs::FileType::CharDevice)
+    })
 }
 
 /// Resolves the node configuration from the service and account environment.
@@ -367,6 +430,12 @@ fn environment_value<'a>(environment: &'a [u8], name: &str) -> Option<&'a str> {
     })
 }
 
+fn credential_path(environment: &[u8], name: &str) -> Option<String> {
+    let directory = environment_value(environment, "CREDENTIALS_DIRECTORY")
+        .filter(|directory| directory.starts_with('/'))?;
+    Some(format!("{}/{name}", directory.trim_end_matches('/')))
+}
+
 /// Resolves a machine ID credential and bind-mounted host machine ID files.
 pub(crate) async fn machine_id_sources(
     installed: &[&str],
@@ -385,19 +454,17 @@ pub(crate) async fn machine_id_sources(
         Err(error) => return Err(error),
     };
     let mut paths = Vec::new();
-    if let Some(directory) =
-        environment_value(&environment, "CREDENTIALS_DIRECTORY")
-            .filter(|directory| directory.starts_with('/'))
-    {
-        paths.push(format!("{}/machine-id", directory.trim_end_matches('/')));
+    if let Some(path) = credential_path(&environment, "machine-id") {
+        paths.push(path);
     }
     for mount in table
         .iter()
         .flat_map(|table| table.lines())
         .filter_map(Mount::parse)
     {
-        if installed.contains(&mount.root)
-            && mount.options.split(',').any(|option| option == "ro")
+        if installed
+            .iter()
+            .any(|source| mount.is_read_only_bind_of(source))
         {
             let path = mount.path();
             if !installed.contains(&path.as_str()) && !paths.contains(&path) {
