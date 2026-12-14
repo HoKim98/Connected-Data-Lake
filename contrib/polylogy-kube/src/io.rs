@@ -66,10 +66,19 @@ pub async fn read(text: &str) -> Result<Option<Vec<u8>>> {
     result.map(Some)
 }
 
+/// Reads the calling process's mount table through Linux's procfs entry.
+pub(crate) async fn mount_table() -> Option<Vec<u8>> {
+    const BOOTSTRAP: &str = "/proc";
+    read(&format!("{BOOTSTRAP}/self/mountinfo")).await.ok()?
+}
+
 /// Resolves the visible procfs mount from the calling process's mount table.
 pub(crate) async fn procfs() -> Option<String> {
+    procfs_in(&mount_table().await?)
+}
+
+pub(crate) fn procfs_in(table: &[u8]) -> Option<String> {
     const BOOTSTRAP: &str = "/proc";
-    let table = read(&format!("{BOOTSTRAP}/self/mountinfo")).await.ok()??;
     let mut directories =
         table.split(|byte| *byte == b'\n').filter_map(|line| {
             let line = core::str::from_utf8(line).ok()?;
@@ -92,14 +101,16 @@ pub(crate) async fn procfs() -> Option<String> {
             .find(|directory| *directory == BOOTSTRAP)
             .unwrap_or(first)
     };
+    Some(mount_path(directory))
+}
+
+pub(crate) fn mount_path(directory: &str) -> String {
     // Decode the backslash last so a literal escape stays literal.
-    Some(
-        directory
-            .replace("\\040", " ")
-            .replace("\\011", "\t")
-            .replace("\\012", "\n")
-            .replace("\\134", "\\"),
-    )
+    directory
+        .replace("\\040", " ")
+        .replace("\\011", "\t")
+        .replace("\\012", "\n")
+        .replace("\\134", "\\")
 }
 
 /// Reads at most `len` bytes from the start of a file.

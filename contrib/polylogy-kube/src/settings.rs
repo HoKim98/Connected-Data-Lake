@@ -9,6 +9,11 @@ use alloc::{format, string::String, vec::Vec};
 use serde::{Deserialize, Serialize};
 use wasm_direct_core::{error::ErrorKind, fs, path::PathBuf, result::Result};
 
+use crate::io;
+
+const APPLICATION: &str = "polylogy";
+const CONFIGURATION: &str = "config.json";
+
 /// The fields this crate reads from the configuration file.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
@@ -101,7 +106,9 @@ impl Default for Kube {
 impl Settings {
     /// Reads the Kubernetes configuration from the service or account.
     pub async fn load() -> Result<Self> {
-        let environment = Self::environment().await;
+        let mounts = io::mount_table().await;
+        let environment =
+            Self::environment(mounts.as_deref().and_then(io::procfs_in)).await;
         let absolute = |name| Self::absolute(&environment, name);
         if let Some(path) = absolute("POLYLOGY_KUBE_CONFIG")
             .or_else(|| absolute("POLYLOGY_CONFIG"))
@@ -110,7 +117,7 @@ impl Settings {
         }
         let service =
             Self::directories(&environment, "CONFIGURATION_DIRECTORY").map(
-                |dir| format!("{}/config.json", dir.trim_end_matches('/')),
+                |dir| format!("{}/{CONFIGURATION}", dir.trim_end_matches('/')),
             );
         let account =
             absolute("XDG_CONFIG_HOME").map(String::from).or_else(|| {
@@ -123,9 +130,16 @@ impl Settings {
             .into_iter()
             .chain(Self::directories(&environment, "XDG_CONFIG_DIRS"))
             .map(|dir| {
-                format!("{}/polylogy/config.json", dir.trim_end_matches('/'))
+                format!(
+                    "{}/{APPLICATION}/{CONFIGURATION}",
+                    dir.trim_end_matches('/')
+                )
             });
-        for path in service.chain(xdg) {
+        let mounted = mounts
+            .as_deref()
+            .into_iter()
+            .flat_map(Self::mounted_configurations);
+        for path in service.chain(xdg).chain(mounted) {
             if let Some(bytes) = Self::read_configuration(&path).await? {
                 return Self::decode(Some(&bytes), &environment);
             }
@@ -135,7 +149,31 @@ impl Settings {
 
     /// Reads one configuration file, or the defaults when it is absent.
     pub async fn load_from(path: &str) -> Result<Self> {
-        Self::read_from(path, &Self::environment().await).await
+        Self::read_from(path, &Self::environment(io::procfs().await).await)
+            .await
+    }
+
+    /// The service can expose the account configuration as a file bind mount.
+    fn mounted_configurations(
+        table: &[u8],
+    ) -> impl Iterator<Item = String> + '_ {
+        let suffix = format!("/{APPLICATION}/{CONFIGURATION}");
+        table.split(|byte| *byte == b'\n').filter_map(move |line| {
+            let (mount, _) =
+                core::str::from_utf8(line).ok()?.split_once(" - ")?;
+            let mut fields = mount.split_ascii_whitespace().skip(3);
+            let source = fields.next()?;
+            let target = fields.next()?;
+            let options = fields.next()?;
+            if source.rsplit('/').next()? != CONFIGURATION
+                || !target.starts_with('/')
+                || !target.ends_with(&suffix)
+                || !options.split(',').any(|option| option == "ro")
+            {
+                return None;
+            }
+            Some(io::mount_path(target))
+        })
     }
 
     async fn read_from(path: &str, environment: &[u8]) -> Result<Self> {
@@ -171,16 +209,12 @@ impl Settings {
         Ok(settings)
     }
 
-    async fn environment() -> Vec<u8> {
-        let Some(procfs) = crate::io::procfs().await else {
+    async fn environment(procfs: Option<String>) -> Vec<u8> {
+        let Some(procfs) = procfs else {
             return Vec::new();
         };
         let path = format!("{}/self/environ", procfs.trim_end_matches('/'));
-        crate::io::read(&path)
-            .await
-            .ok()
-            .flatten()
-            .unwrap_or_default()
+        io::read(&path).await.ok().flatten().unwrap_or_default()
     }
 
     fn value<'a>(environment: &'a [u8], name: &str) -> Option<&'a str> {
@@ -223,7 +257,9 @@ impl Settings {
     /// Resolves missing Kubernetes settings from the startup environment.
     pub async fn resolve_host_defaults(&mut self) {
         if self.needs_host_defaults() {
-            self.apply_kube_environment(&Self::environment().await);
+            self.apply_kube_environment(
+                &Self::environment(io::procfs().await).await,
+            );
         }
     }
 

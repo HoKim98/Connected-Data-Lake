@@ -219,8 +219,7 @@ impl Config {
         {
             return Ok(Some(release));
         }
-        // A read-only bind can expose the host release at the installed
-        // path or at a separate path inside the container.
+        // The service may expose the release file or its directory.
         let installed = ["/etc/os-release", "/usr/lib/os-release"];
         let table = attr::text(&self.proc_path("mountinfo")).await.ok();
         for source in installed {
@@ -229,8 +228,7 @@ impl Config {
                 .into_iter()
                 .flat_map(str::lines)
                 .filter_map(Mount::parse)
-                .filter(|mount| mount.is_read_only_bind_of(source))
-                .map(|mount| mount.path())
+                .filter_map(|mount| mount.read_only_file(source))
             {
                 if let Some(release) = attr::text_opt(&path).await? {
                     return Ok(Some(release));
@@ -286,9 +284,18 @@ impl<'a> Mount<'a> {
             .replace("\\134", "\\")
     }
 
-    fn is_read_only_bind_of(&self, source: &str) -> bool {
-        self.root == source
-            && self.options.split(',').any(|option| option == "ro")
+    fn read_only_file(&self, source: &str) -> Option<String> {
+        if !self.options.split(',').any(|option| option == "ro") {
+            return None;
+        }
+        if self.root == source {
+            return Some(self.path());
+        }
+        let (directory, file) = source.rsplit_once('/')?;
+        (self.root == directory && !directory.is_empty()).then(|| {
+            let path = self.path();
+            format!("{}/{file}", path.trim_end_matches('/'))
+        })
     }
 
     pub(crate) fn find(table: &'a str, filesystem: &str) -> Option<String> {
@@ -515,26 +522,28 @@ async fn machine_id_in(host: &Config) -> Result<String> {
         .flat_map(|table| table.lines())
         .filter_map(Mount::parse)
     {
-        if INSTALLED
+        for path in INSTALLED
             .iter()
-            .any(|source| mount.is_read_only_bind_of(source))
+            .filter_map(|source| mount.read_only_file(source))
         {
-            let path = mount.path();
             if !paths.contains(&path) {
                 paths.push(path);
             }
         }
     }
-    let mut observed = None;
+    let mut observed: Option<String> = None;
     for path in paths {
         if let Some(id) = attr::text_opt(&path).await? {
             if !valid_machine_id(&id) {
                 bail!(InvalidData, "The service machine ID is invalid");
             }
-            if observed.as_ref().is_some_and(|previous| previous != &id) {
+            if observed
+                .as_ref()
+                .is_some_and(|previous| !previous.eq_ignore_ascii_case(&id))
+            {
                 bail!(InvalidData, "The service machine ID sources disagree");
             }
-            observed = Some(id);
+            observed.get_or_insert(id);
         }
     }
     if let Some(id) = observed {
