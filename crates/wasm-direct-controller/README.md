@@ -213,6 +213,18 @@ three keys. It then restores registration and tests the successor's recovery
 from a 404 on its exact-key route. Both cases verify
 every registered identity again before stopping the relay.
 
+For sustained controller health checks, enable both
+`CONTROLLER_NAT_SOAK_SECONDS` and `CONTROLLER_NAT_SOAK_CONNECTIONS` in the
+same run. Both VPN endpoints use full controller executables in this mode.
+Each endpoint continuously serves concurrent local and relay HTTP requests.
+The shell samples exact-key identities for all eight registrations, the
+selected direct endpoints and bidirectional ICMP during the workload. It
+fails if an endpoint process changes, a loopback socket stays in
+`CLOSE_WAIT` across samples, sockets remain after the load stops, or the
+controller logs a watchdog termination or panic. The evidence directory
+keeps HTTP counts and socket samples for each endpoint. The requested
+duration is additional to the registration and update checks.
+
 ## The wasm-direct-core parts it carries out
 
 | wasm-direct-core part                                                         | Where                                                   |

@@ -17,6 +17,8 @@
 # CONTROLLER_NAT_WSS_LAUNCHER starts an isolated relay with TLS. See README.
 # CONTROLLER_NAT_PREDECESSOR_BINARY uses a prior executable for the SHA update.
 # CONTROLLER_NAT_UPDATE_FIRST=1 checks delivery while WSS registration returns 404.
+# CONTROLLER_NAT_SOAK_SECONDS and CONTROLLER_NAT_SOAK_CONNECTIONS enable sustained
+# local HTTP and relay traffic against two full controller executables.
 set -euo pipefail
 
 idle_recovery=${CONTROLLER_NAT_CHECK_IDLE_RECOVERY:-0}
@@ -26,6 +28,13 @@ wss_host=${CONTROLLER_NAT_WSS_HOST:-}
 update_binary=${CONTROLLER_NAT_UPDATE_BINARY:-}
 predecessor_binary=${CONTROLLER_NAT_PREDECESSOR_BINARY:-}
 update_first=${CONTROLLER_NAT_UPDATE_FIRST:-0}
+soak_seconds=${CONTROLLER_NAT_SOAK_SECONDS:-0}
+soak_connections=${CONTROLLER_NAT_SOAK_CONNECTIONS:-0}
+[[ $soak_seconds =~ ^(0|[1-9][0-9]{0,5})$ &&
+   $soak_connections =~ ^(0|[1-9][0-9]{0,2})$ ]]
+if (( soak_seconds > 0 )); then
+    [[ -n $update_binary ]] && (( soak_connections > 0 ))
+fi
 if [[ -n $wss_launcher ]]; then
     [[ -x $wss_launcher && $wss_launcher = /* && $wss_host =~ ^[A-Za-z0-9.-]+$ ]]
     [[ ${CONTROLLER_NAT_MAPPING:-independent} == explicit ]]
@@ -81,6 +90,7 @@ if [[ ${1:-} != --isolated ]]; then
     timeout_seconds=115
     if [[ $idle_recovery == 1 ]]; then timeout_seconds=180; fi
     if [[ -n $wss_launcher ]]; then timeout_seconds=570; fi
+    timeout_seconds=$((timeout_seconds + soak_seconds))
     pid_options=(--pid --fork --kill-child)
     # The Linux updater discovers its predecessor through procfs. Keep
     # procfs and getpid() in the same PID namespace on the update case.
@@ -231,7 +241,12 @@ start_relay() {
     relay_pid=$!
 }
 controller_pids=()
+soak_pids=()
 cleanup_case() {
+    if (( ${#soak_pids[@]} )); then
+        touch soak.stop
+        for pid in "${soak_pids[@]}"; do wait "$pid" 2>/dev/null || true; done
+    fi
     for pid in "${controller_pids[@]}"; do kill -KILL -- "-$pid" 2>/dev/null || true; done
     if [[ -n ${relay_pid:-} ]]; then kill -TERM "$relay_pid" 2>/dev/null || true; fi
     if [[ -n ${stun_pid:-} ]]; then kill -TERM "$stun_pid" 2>/dev/null || true; fi
@@ -308,8 +323,12 @@ if [[ -n $wss_launcher ]]; then
         candidate_name="wasm-direct-controller-$candidate_sha"
         cp "$update_binary" "downloads/$candidate_name"
         mtu=$(sed -nE 's/.*const MTU: u32 = ([0-9_]+);.*/\1/p' "$script_dir/../src/vpn/consts.rs" | tr -d _)
-        jq -n --arg key "$account" --arg stun "$stun" --argjson mtu "$mtu" \
-            '{account:{issuer:"",sub:($key+"-console"),key:$key},vpn:{keepalive:0,$mtu,$stun}}' >b/settings.json
+        settings() {
+            jq -n --arg key "$account" --arg stun "$stun" --argjson mtu "$mtu" \
+                '{account:{issuer:"",sub:($key+"-console"),key:$key},vpn:{keepalive:0,$mtu,$stun}}' >"$1/settings.json"
+        }
+        settings b
+        if (( soak_seconds > 0 )); then settings a; fi
     fi
     for side in b a4 b4 a5 b5; do touch "faults/local/$(<"$side/id")"; done
     "$wss_launcher" "$evidence" "${transit_a}.1" "$wss_host" "$http_port" >relay.log 2>&1 &
@@ -335,6 +354,10 @@ for side in "${nodes[@]}"; do
         if [[ $side == b && -n $update_binary ]]; then
             set -- "$PWD/wasm-direct-controller" --update --update-period 15 \
                 --update-directory "$PWD/releases" --relay --http --vpn \
+                --settings "$PWD/settings.json" --logs "$PWD/controller-logs"
+        elif [[ $side == a ]] && (( soak_seconds > 0 )); then
+            mkdir -p controller-logs
+            set -- "$update_binary" --relay --http --vpn \
                 --settings "$PWD/settings.json" --logs "$PWD/controller-logs"
         else
             set -- "$test_bin" --exact "$case_name" --ignored --nocapture
@@ -657,6 +680,10 @@ if [[ ${CONTROLLER_NAT_CHECK_REFRESH:-0} == 1 ]]; then
     done
     awk '$3 == "ACCEPT" && $1 > 0 { refreshed++ }
          END { exit !(refreshed == 2) }' stun-refresh.tsv
+fi
+if (( soak_seconds > 0 )); then
+    source "$script_dir/vpn-nat-soak.sh"
+    controller_soak
 fi
 if [[ -n $wss_launcher ]]; then
     check_registrations directory-final.json
