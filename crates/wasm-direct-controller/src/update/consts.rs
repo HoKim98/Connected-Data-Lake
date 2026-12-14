@@ -263,6 +263,14 @@ pub(super) const OK: u16 = 200;
 #[cfg(target_os = "linux")]
 pub(super) const OS_RELEASE: [&str; 2] = ["/etc/os-release", "/usr/lib/os-release"];
 
+/// An OS release file supplied by the service environment.
+#[cfg(target_os = "linux")]
+pub(super) const OS_RELEASE_ENV: &str = "WASM_DIRECT_CONTROLLER_OS_RELEASE_FILE";
+
+/// An explicit OS release file for installer selection.
+#[cfg(target_os = "linux")]
+pub(super) const OS_RELEASE_ID: &str = "update-os-release-file";
+
 /// The filter of `TASKKILL` ahead of the image of this controller: the
 /// processes of every other image.
 #[cfg(target_os = "windows")]

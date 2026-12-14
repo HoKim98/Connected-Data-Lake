@@ -90,9 +90,9 @@ use self::consts::{ASUSER, HAND, LAUNCHCTL, SESSION, TRAY, TRUE};
 #[cfg(target_os = "linux")]
 use self::consts::{
     CHILDREN, DOWNLOADS, EXECUTABLE, FIELDS, INSTALLERS, KILL, KILLED, LINK,
-    MAIN, MANAGERS, NOTIFIED, NOTIFY, NOTIFY_ENV, NOTIFY_ID, OS_RELEASE, PAGE,
-    PID_ENV, PID_ID, PROCESS, QUOTES, ROLLING, RUNNER, STAT, TASKS,
-    TRANSIENT,
+    MAIN, MANAGERS, NOTIFIED, NOTIFY, NOTIFY_ENV, NOTIFY_ID, OS_RELEASE,
+    OS_RELEASE_ENV, OS_RELEASE_ID, PAGE, PID_ENV, PID_ID, PROCESS, QUOTES,
+    ROLLING, RUNNER, STAT, TASKS, TRANSIENT,
 };
 #[cfg(target_os = "windows")]
 use self::consts::{
@@ -194,6 +194,8 @@ pub struct Update {
     log: TypedTx<String, RawFd>,
     #[cfg(target_os = "linux")]
     notify: bool,
+    #[cfg(target_os = "linux")]
+    os_release_file: Option<PathBuf>,
     #[cfg(target_os = "windows")]
     handing: Option<Pin<Box<dyn future::Future<Output = Result<Vec<u8>>>>>>,
     /// The handover of the VPN owner of the controller before this one, as
@@ -220,7 +222,9 @@ impl Update {
     /// macOS or `TEMP` on Windows), and on Linux the PID file of its service
     /// unit `--update-pid-file`, taken from the `PIDFILE` systemd hands it,
     /// and the socket of the messages to systemd `--update-notify-socket`,
-    /// taken from its `NOTIFY_SOCKET`, to the Clap command.
+    /// taken from its `NOTIFY_SOCKET`, to the Clap command. Linux services
+    /// can also supply their OS release file through
+    /// `--update-os-release-file` or `WASM_DIRECT_CONTROLLER_OS_RELEASE_FILE`.
     pub fn switch(command: Command) -> Command {
         let switch = Arg::new(ID).long(ID).env(ENV).action(ArgAction::SetTrue);
         let disabled = Arg::new(DISABLE_ID)
@@ -240,7 +244,10 @@ impl Update {
             target_os = "linux" => {
                 let notify = Arg::new(NOTIFY_ID).long(NOTIFY_ID);
                 let pid = Arg::new(PID_ID).long(PID_ID).env(PID_ENV);
-                command.arg(notify.env(NOTIFY_ENV)).arg(pid)
+                let os_release = Arg::new(OS_RELEASE_ID)
+                    .long(OS_RELEASE_ID)
+                    .env(OS_RELEASE_ENV);
+                command.arg(notify.env(NOTIFY_ENV)).arg(pid).arg(os_release)
             }
             _ => command,
         }
@@ -290,6 +297,16 @@ impl Update {
         let directory = directory.or(Some(&*args.logs));
         let directory = directory.ok_or(ErrorKind::NotFound)?;
         let directory = PathBuf::try_from(directory)?;
+        #[cfg(target_os = "linux")]
+        let os_release_file = switches
+            .get_one::<String>(OS_RELEASE_ID)
+            .map(|path| {
+                if !path.starts_with('/') {
+                    return Err(ErrorKind::InvalidInput.into());
+                }
+                PathBuf::try_from(path.as_str())
+            })
+            .transpose()?;
         let period = switches.get_one::<u64>(PERIOD_ID).copied();
         let period = Duration::from_secs(period.unwrap_or_default());
         let queue = pipe::pipe2(QUEUE).await?;
@@ -311,6 +328,8 @@ impl Update {
             log,
             #[cfg(target_os = "linux")]
             notify: switches.get_one::<String>(NOTIFY_ID).is_some(),
+            #[cfg(target_os = "linux")]
+            os_release_file,
             period,
             predecessor: None,
             queue,
@@ -726,7 +745,10 @@ impl Update {
     /// and a distribution with no row answers `NotFound`.
     #[cfg(target_os = "linux")]
     async fn deploy(&self) -> Result<i32> {
-        let release = Mounts::read_system_file(&OS_RELEASE).await?;
+        let release = match &self.os_release_file {
+            Some(path) => wasm_direct_core::fs::read(path).await?,
+            None => Mounts::read_system_file(&OS_RELEASE).await?,
+        };
         let release = core::str::from_utf8(&release)?;
         let [id, like, version] = FIELDS.map(|key| Self::field(release, key));
         let version = version.unwrap_or(ROLLING);
