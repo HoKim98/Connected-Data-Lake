@@ -289,7 +289,8 @@ async fn os_release(mounts: &str, procfs: Option<&str>) -> Result<String> {
             result => return result,
         }
     }
-    // A read-only bind can carry the host's release inside a container.
+    // A read-only bind can carry the host's release even at the installed
+    // path inside the container.
     let installed = ["/etc/os-release", "/usr/lib/os-release"];
     for source in installed {
         for directory in mounts.lines().filter_map(|line| {
@@ -302,9 +303,6 @@ async fn os_release(mounts: &str, procfs: Option<&str>) -> Result<String> {
                 .then_some(path)
         }) {
             let path = mount_path(directory);
-            if path == source {
-                continue;
-            }
             match read_text((&path, 8192)).await {
                 Err(error) if *error.kind() == ErrorKind::NotFound => {}
                 result => return result,
