@@ -66,8 +66,9 @@ cfg_select! {
         use crate::{mounts::Mounts, os::linux};
 
         use self::consts::{
-            ADDRESS, ASSIGNED, CODE, COLON, DEVICE, EUI48, LIMIT, MACHINE_ID,
-            NETWORK, NVME, PERMANENT, PLACEHOLDERS, PRINTABLE, SERIAL,
+            ADDRESS, ASSIGNED, CODE, COLON, DBUS_MACHINE_ID, DEVICE, EUI48,
+            LIMIT, MACHINE_ID, NETWORK, NVME, PERMANENT, PLACEHOLDERS,
+            PRINTABLE, SERIAL,
         };
 
         impl Host {
@@ -105,15 +106,16 @@ cfg_select! {
                 {
                     return Ok((id, linux::hostname()?));
                 }
-                let id = PathBuf::try_new(MACHINE_ID)?;
-                let id = match Self::installed_id(&id).await? {
-                    Some(id) => id,
-                    None => {
-                        let mounts = mounts?;
-                        environment?;
-                        Self::physical(&mounts).await?
+                for source in [MACHINE_ID, DBUS_MACHINE_ID] {
+                    if let Some(id) =
+                        Self::installed_id(&PathBuf::try_new(source)?).await?
+                    {
+                        return Ok((id, linux::hostname()?));
                     }
-                };
+                }
+                let mounts = mounts?;
+                environment?;
+                let id = Self::physical(&mounts).await?;
                 Ok((id, linux::hostname()?))
             }
 

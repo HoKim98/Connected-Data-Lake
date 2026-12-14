@@ -223,13 +223,10 @@ impl Config {
         let installed = ["/etc/os-release", "/usr/lib/os-release"];
         let table = attr::text(&self.proc_path("mountinfo")).await.ok();
         for source in installed {
-            for path in table
-                .as_deref()
-                .into_iter()
-                .flat_map(str::lines)
-                .filter_map(Mount::parse)
-                .filter_map(|mount| mount.read_only_file(source))
-            {
+            for path in Mount::read_only_files(
+                table.as_deref().unwrap_or_default(),
+                source,
+            ) {
                 if let Some(release) = attr::text_opt(&path).await? {
                     return Ok(Some(release));
                 }
@@ -284,18 +281,35 @@ impl<'a> Mount<'a> {
             .replace("\\134", "\\")
     }
 
-    fn read_only_file(&self, source: &str) -> Option<String> {
-        if !self.options.split(',').any(|option| option == "ro") {
-            return None;
-        }
-        if self.root == source {
-            return Some(self.path());
-        }
-        let (directory, file) = source.rsplit_once('/')?;
-        (self.root == directory && !directory.is_empty()).then(|| {
-            let path = self.path();
-            format!("{}/{file}", path.trim_end_matches('/'))
-        })
+    fn read_only_files(
+        table: &'a str,
+        source: &'a str,
+    ) -> impl Iterator<Item = String> + 'a {
+        // A file mount takes precedence, followed by its closest ancestors.
+        core::iter::once(source.len())
+            .chain(source.rmatch_indices('/').map(|(end, _)| end))
+            .filter(|end| *end != 0)
+            .flat_map(move |end| {
+                let (root, suffix) = source.split_at(end);
+                table
+                    .lines()
+                    .filter_map(Self::parse)
+                    .filter(move |mount| {
+                        mount.root == root
+                            && mount
+                                .options
+                                .split(',')
+                                .any(|option| option == "ro")
+                    })
+                    .map(move |mount| {
+                        let path = mount.path();
+                        if suffix.is_empty() {
+                            path
+                        } else {
+                            format!("{}{suffix}", path.trim_end_matches('/'))
+                        }
+                    })
+            })
     }
 
     pub(crate) fn find(table: &'a str, filesystem: &str) -> Option<String> {
@@ -517,14 +531,9 @@ async fn machine_id_in(host: &Config) -> Result<String> {
         paths.push(path);
     }
     let table = attr::text(&host.proc_path("mountinfo")).await.ok();
-    for mount in table
-        .iter()
-        .flat_map(|table| table.lines())
-        .filter_map(Mount::parse)
-    {
-        for path in INSTALLED
-            .iter()
-            .filter_map(|source| mount.read_only_file(source))
+    for source in INSTALLED {
+        for path in
+            Mount::read_only_files(table.as_deref().unwrap_or_default(), source)
         {
             if !paths.contains(&path) {
                 paths.push(path);

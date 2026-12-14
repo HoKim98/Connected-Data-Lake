@@ -146,22 +146,21 @@ impl Mounts {
     }
 
     /// Returns the visible paths of read-only mounts of a particular file.
-    /// A mount of the file itself takes precedence over a mount of its
-    /// parent directory.
+    /// Prefer a mount of the file itself, then its closest mounted ancestor.
     pub(crate) fn read_only_file_mounts<'a>(
         &'a self,
         source: &'a str,
     ) -> impl Iterator<Item = Result<PathBuf>> + 'a {
-        let files = self.read_only_mounts(source);
         let directories = source
-            .rsplit_once('/')
-            .filter(|(parent, _)| !parent.is_empty())
-            .into_iter()
-            .flat_map(move |(parent, name)| {
+            .rmatch_indices('/')
+            .filter(|(end, _)| *end != 0)
+            .flat_map(move |(end, _)| {
+                let parent = &source[..end];
+                let relative = &source[end + 1..];
                 self.read_only_mounts(parent)
-                    .map(move |path| path.map(|path| path.join(name)))
+                    .map(move |path| path.map(|path| path.join(relative)))
             });
-        files.chain(directories)
+        self.read_only_mounts(source).chain(directories)
     }
 
     fn read_only_mounts<'a>(
@@ -272,6 +271,26 @@ mod tests {
         assert_eq!(
             paths.next().unwrap().unwrap().to_string(),
             "/host etc/machine-id"
+        );
+        assert!(paths.next().is_none());
+    }
+
+    #[test]
+    fn read_only_file_mounts_try_closest_ancestor_first() {
+        let table = b"1 0 0:3 /var /host/var ro - ext4 /dev/root rw\n\
+                      2 0 0:3 /var/lib /host/lib ro - ext4 /dev/root rw\n\
+                      3 0 0:3 / /host/root ro - ext4 /dev/root rw\n\
+                      4 0 0:3 /var/lib/db /host/db ro - ext4 /dev/root rw";
+        let mounts = Mounts(table.as_slice().into());
+        let mut paths =
+            mounts.read_only_file_mounts("/var/lib/dbus/machine-id");
+        assert_eq!(
+            paths.next().unwrap().unwrap().to_string(),
+            "/host/lib/dbus/machine-id"
+        );
+        assert_eq!(
+            paths.next().unwrap().unwrap().to_string(),
+            "/host/var/lib/dbus/machine-id"
         );
         assert!(paths.next().is_none());
     }

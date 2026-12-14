@@ -22,6 +22,9 @@ cfg_select! {
         /// present for a device of the machine alone (sysfs-class-net).
         pub(super) const DEVICE: &str = "device";
 
+        /// The legacy machine identity location used by D-Bus.
+        pub(super) const DBUS_MACHINE_ID: &str = "/var/lib/dbus/machine-id";
+
         /// The hexadecimal digits of an EUI-48, the six bytes of the
         /// hardware address of an Ethernet or a Wi-Fi device.
         pub(super) const EUI48: usize = 12;
