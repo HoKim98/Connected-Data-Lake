@@ -151,6 +151,9 @@ cfg_select! {
         }
     }
     _ => {
+        #[cfg(target_os = "linux")]
+        use wasm_direct_core::fs;
+        #[cfg(not(target_os = "linux"))]
         use wasm_direct_core::{
             error::{ErrorKind, bail},
             fs,
@@ -170,14 +173,27 @@ cfg_select! {
                     let text = fs::read(&bundle).await?;
                     return Ok(Pem::decode(&text)?.to_vec());
                 }
-                for &bundle in BUNDLES {
-                    match fs::read(&PathBuf::try_new(bundle)?).await {
-                        Ok(text) => return Ok(Pem::decode(&text)?.to_vec()),
-                        Err(error) if *error.kind() == ErrorKind::NotFound => {}
-                        Err(error) => return Err(error),
-                    }
+                #[cfg(target_os = "linux")]
+                {
+                    let text =
+                        wasm_direct_host::mounts::Mounts::read_system_file(
+                            BUNDLES,
+                        )
+                        .await?;
+                    Ok(Pem::decode(&text)?.to_vec())
                 }
-                bail!(NotFound, "zero certificate authority bundles")
+                #[cfg(not(target_os = "linux"))]
+                {
+                    for &bundle in BUNDLES {
+                        match fs::read(&PathBuf::try_new(bundle)?).await {
+                            Ok(text) => return Ok(Pem::decode(&text)?.to_vec()),
+                            Err(error)
+                                if *error.kind() == ErrorKind::NotFound => {}
+                            Err(error) => return Err(error),
+                        }
+                    }
+                    bail!(NotFound, "zero certificate authority bundles")
+                }
             }
         }
     }

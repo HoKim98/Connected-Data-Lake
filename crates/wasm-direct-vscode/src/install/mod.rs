@@ -19,7 +19,7 @@ cfg_select! {
         use self::consts::{DATA, LOCAL, SEARCH};
     }
     _ => {
-        use self::consts::WORKING;
+        use self::consts::{HOME, WORKING};
     }
 }
 
@@ -38,13 +38,12 @@ pub struct Install {
     program: String,
     #[cfg(windows)]
     search: String,
-    #[cfg(windows)]
     working: String,
 }
 
 impl Install {
-    /// Adds the switch `--install` to `command`, and on Windows the local
-    /// application data of the user through its environment value.
+    /// Adds the installation switch and reads the working directory from
+    /// the account environment.
     pub fn switch(command: Command) -> Command {
         let switch = Arg::new(ID).long(ID).action(ArgAction::SetTrue);
         let command = command.arg(switch);
@@ -52,7 +51,8 @@ impl Install {
             windows => command
                 .arg(Arg::new(DATA).long(DATA).env(LOCAL))
                 .arg(Arg::new(SEARCH).long(SEARCH).env("PATH").hide(true)),
-            _ => command,
+            _ => command
+                .arg(Arg::new(WORKING).long(WORKING).env(HOME).hide(true)),
         }
     }
 
@@ -79,6 +79,11 @@ impl Install {
             }
             _ => Some(Self {
                 program: String::from(PROGRAM),
+                working: matches
+                    .get_one::<String>(WORKING)
+                    .filter(|path| path.starts_with('/'))
+                    .cloned()
+                    .unwrap_or_else(|| String::from(".")),
             }),
         }
     }
@@ -95,15 +100,16 @@ impl Install {
         let program = windows_program(&self.search, &self.program)?;
         #[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
         let program = self.program;
-        let working = cfg_select! {
-            windows => self.working.as_str(),
-            _ => WORKING,
-        };
         let mut code = 0;
         for arguments in COMMANDS {
-            let id =
-                builtins::process::spawn(&program, arguments, working, "", "")
-                    .await?;
+            let id = builtins::process::spawn(
+                &program,
+                arguments,
+                &self.working,
+                "",
+                "",
+            )
+            .await?;
             let waited = loop {
                 match builtins::process::wait(id, WAIT).await {
                     Err(error) if *error.kind() == ErrorKind::TimedOut => {}
@@ -286,6 +292,7 @@ mod cases {
         #[cfg(not(windows))]
         let install = Install {
             program: String::from("false"),
+            working: String::from("."),
         };
         let error = runtime.block_on(install.run()).unwrap_err();
         assert_eq!(*error.kind(), ErrorKind::Other);

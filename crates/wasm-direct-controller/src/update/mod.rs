@@ -18,7 +18,7 @@ use core::{
 use serde::Deserialize;
 #[cfg(unix)]
 use wasm_direct_core::error::Error;
-#[cfg(any(target_os = "linux", test))]
+#[cfg(test)]
 use wasm_direct_core::fs;
 use wasm_direct_core::future::spawn_local;
 use wasm_direct_core::{
@@ -726,13 +726,7 @@ impl Update {
     /// and a distribution with no row answers `NotFound`.
     #[cfg(target_os = "linux")]
     async fn deploy(&self) -> Result<i32> {
-        let [administrator, vendor] = OS_RELEASE;
-        let release = match fs::read(&PathBuf::try_from(administrator)?).await {
-            Err(error) if *error.kind() == ErrorKind::NotFound => {
-                fs::read(&PathBuf::try_from(vendor)?).await?
-            }
-            result => result?,
-        };
+        let release = Mounts::read_system_file(&OS_RELEASE).await?;
         let release = core::str::from_utf8(&release)?;
         let [id, like, version] = FIELDS.map(|key| Self::field(release, key));
         let version = version.unwrap_or(ROLLING);

@@ -78,6 +78,34 @@ impl Mounts {
             .map_err(|error| Error::InvalidData(format_args!("{error}")))
     }
 
+    /// Reads a system file in the supplied precedence order, using the
+    /// visible path of a read-only bind mount when the installed path is
+    /// absent from this mount namespace.
+    pub async fn read_system_file(sources: &[&str]) -> Result<Vec<u8>> {
+        let mut mounts = None;
+        for &source in sources {
+            match wasm_direct_core::fs::read(&PathBuf::try_from(source)?).await
+            {
+                Ok(bytes) => return Ok(bytes),
+                Err(error) if *error.kind() == ErrorKind::NotFound => {}
+                Err(error) => return Err(error),
+            }
+            if mounts.is_none() {
+                mounts = Some(Self::read().await);
+            }
+            if let Some(Ok(table)) = &mounts {
+                for path in table.read_only_file_mounts(source) {
+                    match wasm_direct_core::fs::read(&path?).await {
+                        Ok(bytes) => return Ok(bytes),
+                        Err(error) if *error.kind() == ErrorKind::NotFound => {}
+                        Err(error) => return Err(error),
+                    }
+                }
+            }
+        }
+        Err(ErrorKind::NotFound.into())
+    }
+
     /// Returns the visible paths of read-only mounts of a particular file.
     pub(crate) fn read_only_file_mounts<'a>(
         &'a self,

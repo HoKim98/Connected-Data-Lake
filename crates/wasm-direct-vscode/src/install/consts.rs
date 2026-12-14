@@ -54,8 +54,9 @@ cfg_select! {
         /// The name of the Bourne shell.
         pub(super) const PROGRAM: &str = "sh";
 
-        /// The working directory of each command.
-        pub(super) const WORKING: &str = "/";
+        /// The working-directory argument and the account source for it.
+        pub(super) const HOME: &str = "HOME";
+        pub(super) const WORKING: &str = "install-working-directory";
     }
 }
 
