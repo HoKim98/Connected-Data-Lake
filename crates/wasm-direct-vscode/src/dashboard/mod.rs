@@ -8,15 +8,12 @@ use alloc::{format, string::String, vec::Vec};
 use core::net::SocketAddr;
 
 use serde::Deserialize;
-use wasm_direct_console::{
-    arch::Arch, controller::Controller, document::Document, platform::Platform,
-};
+use wasm_direct_console::{controller::Controller, document::Document};
 use wasm_direct_core::{result::Result, serde::BytesDeserialize};
 use wasm_direct_http::HttpClient;
 
 use self::consts::{
-    AARCH64, AFTER, ENTITIES, HEAD, KIBI, LINUX, MACOS, STOPPED, TAIL, UNITS,
-    WINDOWS, WORKSPACE, X86_64,
+    AFTER, ENTITIES, HEAD, KIBI, STOPPED, TAIL, UNITS, WORKSPACE,
 };
 
 // 교시: "클릭한 경우 vscode extension 전용 대시보드로 안내, 여기서 대시보드는
@@ -80,19 +77,12 @@ impl Dashboard {
             telemetry,
             ..
         } = controller;
-        let platform = match info.platform {
-            Platform::LINUX => LINUX,
-            Platform::MACOS => MACOS,
-            _ => WINDOWS,
-        };
-        let arch = match info.arch {
-            Arch::AARCH64 => AARCH64,
-            _ => X86_64,
-        };
         let class = if *stopped { STOPPED } else { "" };
         let name = Self::escape(&info.name);
-        let mut card =
-            format!("<article{class}><h2>{name}</h2><p>{platform} {arch}");
+        let mut card = format!(
+            "<article{class}><h2>{name}</h2><p>{} {}",
+            info.platform, info.arch
+        );
         let mut disks = String::new();
         if let Some(sample) = telemetry {
             let memory = Self::size(sample.total_memory_bytes);

@@ -1,5 +1,7 @@
 //! The processor architecture of the machine of a controller.
 
+use core::fmt;
+
 use serde::{Deserialize, Serialize};
 
 // 교시: "모든 타입과 아키텍처의 운영체계가 모두 하나의 계정에 연결되어
@@ -15,6 +17,15 @@ impl Arch {
     pub const AARCH64: Self = Self(Isa::Aarch64);
     /// The "x86_64" architecture.
     pub const X86_64: Self = Self(Isa::X86_64);
+}
+
+impl fmt::Display for Arch {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str(match self.0 {
+            Isa::Aarch64 => "aarch64",
+            Isa::X86_64 => "x86_64",
+        })
+    }
 }
 
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

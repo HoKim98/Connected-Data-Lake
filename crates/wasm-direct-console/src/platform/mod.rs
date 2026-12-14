@@ -1,5 +1,7 @@
 //! The operating system of the machine of a controller.
 
+use core::fmt;
+
 use serde::{Deserialize, Serialize};
 
 // 교시: "모든 타입과 아키텍처의 운영체계가 모두 하나의 계정에 연결되어
@@ -17,6 +19,16 @@ impl Platform {
     pub const MACOS: Self = Self(System::MacOs);
     /// The "windows" platform.
     pub const WINDOWS: Self = Self(System::Windows);
+}
+
+impl fmt::Display for Platform {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str(match self.0 {
+            System::Linux => "Linux",
+            System::MacOs => "macOS",
+            System::Windows => "Windows",
+        })
+    }
 }
 
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

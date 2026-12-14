@@ -1,6 +1,3 @@
-/// The name of the 64-bit Arm architecture on a card.
-pub(super) const AARCH64: &str = "aarch64";
-
 /// The route of the workspace of the local controller with the query of the
 /// generation its page shows, which the controller answers once its
 /// generation moves past it.
@@ -42,12 +39,6 @@ pub(super) const HEAD: &str = concat!(
 /// The factor between two units of `UNITS`.
 pub(super) const KIBI: u64 = 1024;
 
-/// The name of the Linux platform on a card.
-pub(super) const LINUX: &str = "Linux";
-
-/// The name of the macOS platform on a card.
-pub(super) const MACOS: &str = "macOS";
-
 /// The class attribute of the card of a controller that stopped, dimmed by
 /// `.stopped` of `HEAD`.
 pub(super) const STOPPED: &str = " class=\"stopped\"";
@@ -59,12 +50,6 @@ pub(super) const TAIL: &str = "</main></body></html>";
 /// them.
 pub(super) const UNITS: [&str; 5] = ["B", "KiB", "MiB", "GiB", "TiB"];
 
-/// The name of the Windows platform on a card.
-pub(super) const WINDOWS: &str = "Windows";
-
 /// The route of the workspace of the local controller, the console
 /// `Document` of every controller of the account.
 pub(super) const WORKSPACE: &str = "/v1/workspace";
-
-/// The name of the 64-bit x86 architecture on a card.
-pub(super) const X86_64: &str = "x86_64";
