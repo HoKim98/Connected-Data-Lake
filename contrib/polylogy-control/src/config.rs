@@ -25,7 +25,7 @@ pub struct Config {
     pub devfs: String,
     /// The procfs mount. An omitted value uses the kernel mount table.
     pub procfs: String,
-    /// The host OS release file supplied by the service or account.
+    /// The host OS release file supplied by the account configuration.
     pub os_release_file: Option<String>,
     /// The cgroup v2 mount. An omitted value uses the kernel mount table.
     pub cgroup: String,
@@ -188,17 +188,29 @@ impl Config {
         format!("{}/{name}", self.state)
     }
 
-    /// Reads the configured OS release file, the service credential, or the
-    /// operating system's release file and its read-only bind mounts.
+    /// Reads the account setting, `POLYLOGY_OS_RELEASE_FILE`, the service
+    /// credential, or the operating system's release file.
     pub async fn os_release(&self) -> Result<Option<String>> {
-        if let Some(path) = self.os_release_file.as_deref() {
+        let environment = if self.os_release_file.is_none() {
+            attr::read(&self.proc_path("environ")).await.ok()
+        } else {
+            None
+        };
+        let environment = environment.as_deref().unwrap_or_default();
+        let path = self.os_release_file.as_deref().or_else(|| {
+            environment_value(environment, "POLYLOGY_OS_RELEASE_FILE")
+                .filter(|path| !path.is_empty())
+        });
+        if let Some(path) = path {
             if !path.starts_with('/') {
-                bail!(InvalidInput, "The OS release file path must be absolute");
+                bail!(
+                    InvalidInput,
+                    "The OS release file path must be absolute"
+                );
             }
             return attr::text(path).await.map(Some);
         }
-        if let Ok(environment) = attr::read(&self.proc_path("environ")).await
-            && let Some(path) = credential_path(&environment, "os-release")
+        if let Some(path) = credential_path(environment, "os-release")
             && let Some(release) = attr::text_opt(&path).await?
         {
             return Ok(Some(release));
