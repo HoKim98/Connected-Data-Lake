@@ -219,8 +219,8 @@ impl Config {
         {
             return Ok(Some(release));
         }
-        // A separate read-only bind can expose the host release to a
-        // container whose installed release describes its own image.
+        // A read-only bind can expose the host release at the installed
+        // path or at a separate path inside the container.
         let installed = ["/etc/os-release", "/usr/lib/os-release"];
         let table = attr::text(&self.proc_path("mountinfo")).await.ok();
         for source in installed {
@@ -232,9 +232,7 @@ impl Config {
                 .filter(|mount| mount.is_read_only_bind_of(source))
                 .map(|mount| mount.path())
             {
-                if path != source
-                    && let Some(release) = attr::text_opt(&path).await?
-                {
+                if let Some(release) = attr::text_opt(&path).await? {
                     return Ok(Some(release));
                 }
             }
@@ -522,7 +520,7 @@ async fn machine_id_in(host: &Config) -> Result<String> {
             .any(|source| mount.is_read_only_bind_of(source))
         {
             let path = mount.path();
-            if !INSTALLED.contains(&path.as_str()) && !paths.contains(&path) {
+            if !paths.contains(&path) {
                 paths.push(path);
             }
         }
