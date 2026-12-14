@@ -14,9 +14,8 @@ use self::consts::RADIX;
 // 머신별 고유값이어야 한다."
 /// The host a program runs on: the 128-bit identity that the operating
 /// system keeps for the machine (`/etc/machine-id` on Linux, the hardware
-/// UUID on macOS, `MachineGuid` on Windows) and the host name of the machine
-/// (`/proc/sys/kernel/hostname` on Linux, the kernel host name on macOS, the
-/// DNS host name on Windows). A Linux installation whose `/etc/machine-id`
+/// UUID on macOS, `MachineGuid` on Windows) and the host name reported by
+/// the operating system. A Linux installation whose `/etc/machine-id`
 /// stands absent or holds no identity of its own (empty, `uninitialized` of
 /// machine-id(5), or the null or the all-ones identity a container image
 /// carries for every container of it) looks up the identity supplied by the
@@ -67,30 +66,30 @@ cfg_select! {
             path::PathBuf,
         };
 
-        use crate::mounts::Mounts;
+        use crate::{mounts::Mounts, os::linux};
 
         use self::consts::{
-            ADDRESS, ASSIGNED, CODE, COLON, DEVICE, EUI48, HOSTNAME, LIMIT,
-            MACHINE_ID, NETWORK, NVME, PERMANENT, PLACEHOLDERS, PRINTABLE,
-            SERIAL,
+            ADDRESS, ASSIGNED, CODE, COLON, DEVICE, EUI48, LIMIT, MACHINE_ID,
+            NETWORK, NVME, PERMANENT, PLACEHOLDERS, PRINTABLE, SERIAL,
         };
 
         impl Host {
             /// Reads the installed, service-provided or physical identity
             /// and the host name reported by the kernel.
             async fn machine() -> Result<(String, String)> {
-                let mounts = Mounts::read().await?;
-                let procfs = mounts.procfs()?;
                 let id = PathBuf::try_new(MACHINE_ID)?;
                 let id = match Self::installed_id(&id).await? {
                     Some(id) => id,
-                    None => match Self::service_id(&mounts, &procfs).await? {
-                        Some(id) => id,
-                        None => Self::physical(&mounts).await?,
-                    },
+                    None => {
+                        let mounts = Mounts::read().await?;
+                        let procfs = mounts.procfs()?;
+                        match Self::service_id(&mounts, &procfs).await? {
+                            Some(id) => id,
+                            None => Self::physical(&mounts).await?,
+                        }
+                    }
                 };
-                let name = Self::kernel(&procfs.join(HOSTNAME)).await?;
-                Ok((id, name))
+                Ok((id, linux::hostname()?))
             }
 
             async fn installed_id(path: &PathBuf) -> Result<Option<String>> {
@@ -326,18 +325,15 @@ cfg_select! {
 
         use wasm_direct_core::{error::bail, primitive::ShortPrimitive};
 
-        use crate::os::windows::RegGetValueA;
+        use crate::os::windows::{RegGetValueA, hostname};
 
-        use self::consts::{
-            CRYPTOGRAPHY, DASH, GUID, HOSTNAME, LIMIT, MACHINE, STRING, TCPIP,
-        };
+        use self::consts::{CRYPTOGRAPHY, DASH, GUID, LIMIT, MACHINE, STRING};
 
         impl Host {
-            /// Answers the 32 hexadecimal digits of the `MachineGuid` and the
-            /// DNS host name of the machine from the registry.
+            /// Reads the registered machine GUID and the active DNS host name.
             async fn machine() -> Result<(String, String)> {
                 let id = Self::registry(CRYPTOGRAPHY, GUID)?.replace(DASH, "");
-                Ok((id, Self::registry(TCPIP, HOSTNAME)?))
+                Ok((id, hostname()?))
             }
 
             /// Reads the string value `value` of the key `key` under

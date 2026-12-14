@@ -26,12 +26,7 @@ cfg_select! {
         /// hardware address of an Ethernet or a Wi-Fi device.
         pub(super) const EUI48: usize = 12;
 
-        /// The host name of the kernel (proc_sys_kernel(5)).
-        pub(super) const HOSTNAME: &str = "sys/kernel/hostname";
-
-        /// The bytes of a kernel file the host reads: the host name with its
-        /// line end (`HOST_NAME_MAX` of limits.h, 64), beyond the 18 bytes of
-        /// a hardware address with its line end.
+        /// The maximum read for the sysfs hardware addresses and serials.
         pub(super) const LIMIT: u64 = 65;
 
         /// The identity of the machine, 32 hexadecimal digits and a line end
@@ -84,11 +79,7 @@ cfg_select! {
         /// The value of the identity of the machine.
         pub(super) const GUID: &CStr = c"MachineGuid";
 
-        /// The value of the DNS host name of the machine.
-        pub(super) const HOSTNAME: &CStr = c"Hostname";
-
-        /// The bytes of a value with its NUL: a GUID takes 37, a DNS host
-        /// name at most 64.
+        /// The capacity for the registry value, including its NUL terminator.
         pub(super) const LIMIT: u32 = 256;
 
         /// `HKEY_LOCAL_MACHINE` of winreg.h, `(LONG)0x80000002` widened.
@@ -96,9 +87,5 @@ cfg_select! {
 
         /// `RRF_RT_REG_SZ` of winreg.h: the value is a string.
         pub(super) const STRING: u32 = 2;
-
-        /// The key of the DNS host name of the machine.
-        pub(super) const TCPIP: &CStr =
-            c"SYSTEM\\CurrentControlSet\\Services\\Tcpip\\Parameters";
     }
 }
