@@ -10,7 +10,6 @@ use wasm_direct_core::{
     error::{Error, ErrorKind, bail},
     fd::{AsRawFd, OwnedFd, RawFd},
     fs::{DIR_MODE, FILE_MODE, FileMetadata, FileOptions, FileType},
-    futures::TryStreamExt,
     path::PathBuf,
     primitive::{Primitive, ShortPrimitive},
     result::Result,
@@ -23,8 +22,8 @@ use wasm_direct_fs_websocket::{
 use crate::{
     link::Link,
     os::windows::{
-        DefineDosDeviceW, GetLastError, notify_drive_removed, program_files_x86,
-        system_directory,
+        DefineDosDeviceW, GetLastError, notify_drive_removed, system_directory,
+        winfsp_sxs_directory,
     },
 };
 
@@ -40,10 +39,10 @@ use self::consts::{
     FILE_NON_DIRECTORY_FILE, FILE_OPEN, FILE_OPENED, FILE_OVERWRITE,
     FILE_OVERWRITE_IF, FILE_OVERWRITTEN, FILE_SIZE_AT, FILE_SUPERSEDE,
     FILE_SUPERSEDED, FLAGS_AT, FLUSH_BUFFERS, FREE_SIZE_AT, GRANTED_AT,
-    INFO_AT, INSTALL, INSTALLS, IO_STATUS_AT, KEEP, KIND_AT, LABEL_AT,
-    LABEL_LENGTH_AT, LENGTH_AT, LISTED, LISTING_AT, MARKER_AT, MAXIMUM_ALLOWED,
-    NAME, NAME_AT, NAME_SIZE, NANOS, OFFSET_AT, OPENED_AT, OPENED_FLAGS_AT,
-    OPENED_INFO_AT, OPENED2_AT, OPTIONS_AT, OVERWRITE, PARAMETERS, PREVIOUS_AT,
+    INFO_AT, INSTALL, IO_STATUS_AT, KEEP, KIND_AT, LABEL_AT, LABEL_LENGTH_AT,
+    LENGTH_AT, LISTED, LISTING_AT, MARKER_AT, MAXIMUM_ALLOWED, NAME, NAME_AT,
+    NAME_SIZE, NANOS, OFFSET_AT, OPENED_AT, OPENED_FLAGS_AT, OPENED_INFO_AT,
+    OPENED2_AT, OPTIONS_AT, OVERWRITE, PARAMETERS, PREVIOUS_AT,
     QUERY_DIRECTORY, QUERY_INFORMATION, QUERY_VOLUME_INFORMATION, READ, REMOVE,
     RENAME, RENAME_EX, REQUESTS, SECTOR, SECTOR_AT, SECTORS, SECTORS_AT,
     SERIAL_AT, SERVICE, SET_INFORMATION, SIDE, SIZE_AT, SLASH, START, STARTED,
@@ -89,16 +88,17 @@ pub struct WinFsp {
 
 impl WinFsp {
     /// Opens a volume of the serial number `serial` on the disk device of
-    /// the WinFsp driver of the newest side-by-side install, read-only as
+    /// the WinFsp driver of the registered side-by-side install, read-only as
     /// every user of the machine opens that device, reads the name the
     /// driver gave it and tells the driver the volume takes requests (one
     /// transact of zero answers and zero requests, the `Transact0` of the
     /// WinFsp library), so the creates of the volume reach `transact`.
     pub async fn open(serial: u32) -> Result<Self> {
-        let identity = Self::install().await?;
+        let directory = winfsp_sxs_directory()?;
+        let identity = Self::install_identity(&directory)?;
         let mut name = String::from(DEVICE);
         name.push(SIDE);
-        name.push_str(&identity);
+        name.push_str(identity);
         name.push_str(PARAMETERS);
         name.extend(
             Self::parameters(serial)
@@ -109,7 +109,7 @@ impl WinFsp {
         let path = PathBuf::try_from(name)?;
         let volume = match builtins::fs::open_file(&path, options).await {
             Err(error) if *error.kind() == ErrorKind::NotFound => {
-                Self::start(&identity).await?;
+                Self::start(identity).await?;
                 builtins::fs::open_file(&path, options).await?
             }
             opened => opened?,
@@ -305,22 +305,17 @@ impl WinFsp {
         builtins::process::release(id).await.and(ended.map(drop))
     }
 
-    /// The identity of the newest side-by-side install of WinFsp: the
-    /// largest `sxs.<identity>` directory of `INSTALLS`, whose identity
-    /// names its time of install.
-    async fn install() -> Result<String> {
-        let installs = program_files_x86()?.join(INSTALLS);
-        let entries = builtins::fs_stream::listdir(&installs).await?;
-        let entries: Vec<_> = entries.try_collect().await?;
-        let identity = entries
-            .iter()
-            .filter_map(|entry| entry.name().ok()?.to_str().ok())
-            .filter_map(|name| name.strip_prefix(INSTALL))
-            .max();
-        let Some(identity) = identity else {
-            bail!(NotFound, "WinFsp install under {installs:?}");
-        };
-        Ok(String::from(identity))
+    /// Takes the driver suffix from the registered `sxs.<identity>` folder.
+    fn install_identity(directory: &str) -> Result<&str> {
+        directory
+            .trim_end_matches(['\\', '/'])
+            .rsplit(['\\', '/'])
+            .next()
+            .and_then(|name| name.strip_prefix(INSTALL))
+            .filter(|id| {
+                !id.is_empty() && id.bytes().all(|b| b.is_ascii_alphanumeric())
+            })
+            .ok_or_else(|| ErrorKind::InvalidData.into())
     }
 
     /// The bytes of the parameters of a volume of `serial`

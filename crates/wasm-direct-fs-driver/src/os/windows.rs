@@ -1,21 +1,19 @@
 //! The external items of Windows that `WinFsp` must use.
 
-use alloc::string::String;
+use alloc::{string::String, vec, vec::Vec};
 use core::{ffi::c_void, ptr, slice};
 
-use wasm_direct_core::{error::ErrorKind, path::PathBuf, result::Result};
+use wasm_direct_core::{
+    error::{ErrorKind, bail},
+    path::PathBuf,
+    result::Result,
+};
 
-// The shell resolves the registered Program Files (x86) and System folders.
-// The filesystem and process builtins take those paths as input.
+// The shell resolves the registered System folder. The filesystem and
+// process builtins take that path as input.
 #[repr(C)]
 struct FolderId(u32, u16, u16, [u8; 8]);
 
-const PROGRAM_FILES_X86: FolderId = FolderId(
-    0x7C5A_40EF,
-    0xA0FB,
-    0x4BFC,
-    [0x87, 0x4A, 0xC0, 0xF2, 0xE0, 0xB9, 0xFA, 0x8E],
-);
 const SYSTEM: FolderId = FolderId(
     0x1AC1_4E77,
     0x02E7,
@@ -38,8 +36,59 @@ unsafe extern "system" {
     fn CoTaskMemFree(path: *mut c_void);
 }
 
-pub(crate) fn program_files_x86() -> Result<PathBuf> {
-    known_folder(&PROGRAM_FILES_X86)
+// WinFsp records the selected side-by-side directory in the machine's
+// 32-bit registry view. The filesystem builtins cannot read registry values.
+#[link(name = "advapi32")]
+unsafe extern "system" {
+    fn RegGetValueW(
+        root: isize,
+        key: *const u16,
+        value: *const u16,
+        flags: u32,
+        kind: *mut u32,
+        data: *mut c_void,
+        bytes: *mut u32,
+    ) -> i32;
+}
+
+pub(crate) fn winfsp_sxs_directory() -> Result<String> {
+    const LOCAL_MACHINE: isize = -2_147_483_646;
+    const STRING_IN_32_BIT_VIEW: u32 = 0x0002_0002;
+    const FILE_NOT_FOUND: i32 = 2;
+    const PATH_NOT_FOUND: i32 = 3;
+
+    let key: Vec<u16> = "Software\\WinFsp\0".encode_utf16().collect();
+    let value: Vec<u16> = "SxsDir\0".encode_utf16().collect();
+    let read = |data, bytes| -> Result<()> {
+        // SAFETY: Both names are NUL-terminated. The data pointer is null
+        // for the size query or points to storage of at least `*bytes` bytes.
+        let status = unsafe {
+            RegGetValueW(
+                LOCAL_MACHINE,
+                key.as_ptr(),
+                value.as_ptr(),
+                STRING_IN_32_BIT_VIEW,
+                ptr::null_mut(),
+                data,
+                bytes,
+            )
+        };
+        match status {
+            0 => Ok(()),
+            FILE_NOT_FOUND | PATH_NOT_FOUND => Err(ErrorKind::NotFound.into()),
+            _ => bail!(Other, "WinFsp SxsDir registry query returned {status}"),
+        }
+    };
+    let mut bytes = 0;
+    read(ptr::null_mut(), &mut bytes)?;
+    let mut units = vec![0_u16; (bytes as usize).div_ceil(2)];
+    read(units.as_mut_ptr().cast(), &mut bytes)?;
+    let path = units
+        .get(..bytes as usize / 2)
+        .and_then(|units| units.strip_suffix(&[0]))
+        .filter(|units| bytes % 2 == 0 && !units.contains(&0))
+        .ok_or(ErrorKind::InvalidData)?;
+    String::from_utf16(path).map_err(|_| ErrorKind::InvalidData.into())
 }
 
 pub(crate) fn system_directory() -> Result<PathBuf> {

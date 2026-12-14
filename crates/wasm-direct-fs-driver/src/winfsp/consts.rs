@@ -4,10 +4,6 @@ use wasm_direct_core::error::ErrorKind;
 /// suffix (WinFsp `src/dll/fsctl.c`, `FSP_FSCTL_DISK_DEVICE_NAME`).
 pub(super) const DEVICE: &str = r"\\?\GLOBALROOT\Device\WinFsp.Disk";
 
-/// The directory each side-by-side install of WinFsp keeps its driver in,
-/// one `sxs.<identity>` directory per install.
-pub(super) const INSTALLS: &str = r"WinFsp\SxS";
-
 /// The name of an install directory ahead of its identity.
 pub(super) const INSTALL: &str = "sxs.";
 
